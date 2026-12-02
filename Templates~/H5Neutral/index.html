@@ -57,8 +57,17 @@
         });
       }).then(function (instance) {
         window.unityInstance = instance;
-        document.getElementById("h5-loading").style.display = "none";
-      }).catch(function (message) { console.error(message); });
+        h5HideLoading();
+      }).catch(function (message) {
+        console.error(message);
+        // Unity rejects this promise on any page error during start-up, even when the engine keeps running.
+        // If Unity has reached the SDK (h5-bridge.js), the game runs: hide the loading screen anyway.
+        if (window.H5) {
+          if (window.H5.unityStarted) h5HideLoading();
+          else window.addEventListener("h5:unitystarted", h5HideLoading);
+        }
+      });
+      function h5HideLoading() { document.getElementById("h5-loading").style.display = "none"; }
     </script>
     <!-- H5:BODY_END -->
   </body>

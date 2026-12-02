@@ -22,6 +22,13 @@ static void LoadData(string key, Action<bool, string> onComplete)
 - Saves must survive a page reload. The QA tool tests this with its **Reload game** button.
 - In the Unity Editor saves are kept in memory only, so they are lost when you stop Play Mode.
 
+## Saves per game
+
+Some portals host many games on one site. Since 2.1.3 the SDK keeps each game's saves apart, so two games never read each other's data, even with the same key. Saves made with an earlier SDK version on those sites are not carried over.
+
+- Still use a key that names your game and its format (`mygame_v1`, not `save` or `progress`).
+- Check what you load: parse inside `try` / `catch`, check a version number and every field, and start fresh when anything is wrong. An old or damaged save must never crash the game or get it stuck. Test it in the QA tool's **Game Storage**.
+
 ## Example
 
 ```csharp

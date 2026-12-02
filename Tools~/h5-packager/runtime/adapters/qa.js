@@ -2,7 +2,7 @@
  * Never shipped to a portal: profile `qa` is internal and not part of `--platform all`.
  *
  * - Ads are simulated with an overlay; the outcome (success / no-fill / skip) comes from the QA tool.
- * - Saves go to localStorage under `h5qa:<key>` (the QA tool's Storage panel reads/edits them).
+ * - Saves go to localStorage under `h5qa:<gameId>:<key>` (the QA tool's Storage panel reads/edits them).
  * - Every H5.call / H5.emit / console line / error is reported to the QA tool.
  * - Game audio is measured: everything Unity connects to the AudioDestinationNode is routed through an
  *   AnalyserNode, so the tool can check "silent during ads" and "silent when the tab is hidden".
@@ -173,9 +173,9 @@
     },
     hideBanner: function () { if (banner) { banner.remove(); banner = null; } report('banner', { visible: false }); },
     event: function (type, name) { report('event', { type: type, name: name || null }); },
-    save: function (key, json) { localStorage.setItem('h5qa:' + key, json); report('storage', { op: 'save', key: key, bytes: (json || '').length }); return Promise.resolve(); },
+    save: function (key, json) { localStorage.setItem('h5qa:' + window.H5.gameId() + ':' + key, json); report('storage', { op: 'save', key: key, bytes: (json || '').length }); return Promise.resolve(); },
     load: function (key) {
-      var v = localStorage.getItem('h5qa:' + key);
+      var v = localStorage.getItem('h5qa:' + window.H5.gameId() + ':' + key);
       report('storage', { op: 'load', key: key, found: v != null, bytes: v ? v.length : 0 });
       return Promise.resolve(v);
     },

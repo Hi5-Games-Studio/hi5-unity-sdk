@@ -2,6 +2,15 @@
 
 Changes that matter when you integrate the SDK and prepare your build.
 
+## 2.1.3
+
+- **Saves are kept per game.** Games hosted on the same site no longer read each other's saves. Saves made with earlier versions on those sites are not carried over, so check the data you load (see *Storage*). In the QA tool, *Game Storage* shows only the game you are testing.
+- **Build checks.** `validate` also reports the detected build type (`engine`).
+
+## 2.1.2
+
+- **Game no longer stuck on the loading screen when another script fails.** An error thrown by a script from another origin (a host's SDK or ad script) during start-up no longer stops the game from starting. Rebuild with the reinstalled *H5Neutral* template to also get the loading-screen safeguard.
+
 ## 2.1.1
 
 - **Decompression fallback is now an option.** Choose it in *Build Settings* or on the *Release build* step (recommended: On). The release build keeps the value you set instead of always turning it on.

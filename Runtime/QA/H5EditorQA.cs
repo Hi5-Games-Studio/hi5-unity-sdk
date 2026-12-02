@@ -50,6 +50,7 @@ namespace H5PlatformSDK.QA
         {
             public string interstitial = "success", rewarded = "success";
             public float adDurationSec = 2f;
+            public bool muted;   // platform mute held on (set by the `mutereload` step, kept across the reload)
         }
 
         [Serializable]
@@ -301,6 +302,7 @@ namespace H5PlatformSDK.QA
             if (d.TryGetValue("interstitial", out var a)) s.interstitial = Convert.ToString(a, CultureInfo.InvariantCulture);
             if (d.TryGetValue("rewarded", out var b)) s.rewarded = Convert.ToString(b, CultureInfo.InvariantCulture);
             if (d.TryGetValue("adDurationSec", out var c)) s.adDurationSec = Convert.ToSingle(c, CultureInfo.InvariantCulture);
+            if (d.TryGetValue("muted", out var mu)) s.muted = Convert.ToString(mu, CultureInfo.InvariantCulture).ToLowerInvariant() == "true";
         }
 
         private static string Str(Dictionary<string, object> d, string k) =>
@@ -385,6 +387,12 @@ namespace H5PlatformSDK.QA
                 float timeout = Num(test, "timeoutMs", 20000) / 1000f;
 
                 float t0 = Time.realtimeSinceStartup;
+                // A platform mute held across a reload is sent as soon as the SDK is up, like the portal does at start-up.
+                if (_settings.muted)
+                {
+                    while (!H5SDK.IsReady && Time.realtimeSinceStartup - t0 < 30f) yield return null;
+                    H5SDK.RaiseMuteRequested(true);
+                }
                 while (_gameReady == 0 && Time.realtimeSinceStartup - t0 < 120f) yield return null;
                 if (_gameReady == 0) { Fail(res, "GameReady not received"); yield return EndTest(run, res); yield break; }
                 yield return new WaitForSecondsRealtime(run.stepIndex == 0 ? Num(test, "settleMs", 3000) / 1000f : 2f);
@@ -414,8 +422,9 @@ namespace H5PlatformSDK.QA
                         ApplySettings(_settings, new Dictionary<string, object> { { m.Groups[1].Value, m.Groups[2].Value } });
                         run.settings = _settings;
                     }
-                    else if (s == "reload")
+                    else if (s == "reload" || s == "mutereload")
                     {
+                        if (s == "mutereload") { _settings.muted = true; run.settings = _settings; }
                         run.stepIndex = i + 1;
                         run.phase = "reload";
                         run.current = res;
@@ -537,6 +546,14 @@ namespace H5PlatformSDK.QA
                 if (st.Count == 0) { box.ok = false; box.detail = "no ad shown"; return; }
                 if (x == "paused@ad") { box.ok = st.TrueForAll(s => s.timeScale == 0f); box.detail = "timeScale " + string.Join(",", st.ConvertAll(s => s.timeScale.ToString(CultureInfo.InvariantCulture))); }
                 else { box.ok = st.TrueForAll(s => s.audioPaused || s.volume <= 0.001f); box.detail = string.Join(",", st.ConvertAll(s => "pause=" + s.audioPaused + " volume=" + s.volume)); }
+                return;
+            }
+            if (x == "silent" || x == "audible")
+            {
+                // No audio meter in the Editor: read what the game did with the AudioListener.
+                bool quiet = AudioListener.pause || AudioListener.volume <= 0.001f;
+                box.ok = x == "silent" ? quiet : !quiet;
+                box.detail = "AudioListener pause=" + AudioListener.pause + " volume=" + AudioListener.volume.ToString("0.##", CultureInfo.InvariantCulture);
                 return;
             }
             if (x == "noerrors")

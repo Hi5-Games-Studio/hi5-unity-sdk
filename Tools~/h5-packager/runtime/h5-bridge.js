@@ -3,12 +3,28 @@
  * Contract with Unity: Assets/Plugins/H5PlatformSDK/Core/h5sdk.jslib (H5.attach / H5.call). */
 (function () {
   'use strict';
+  // Registered before Unity's loader (this file is a head script), so it runs first. Unity's loader turns EVERY page
+  // error during start-up into a rejection of createUnityInstance, even when the engine keeps running; a portal SDK or
+  // ad script from another origin (e.g. a SecurityError reading the parent frame) then left the game behind the loading
+  // screen. Errors from other origins are not the game's: stop them here (still traced). Same-origin errors pass through.
+  function isForeignError(e) {
+    var f = e.filename || '';
+    if (!f) return !e.error && /^Script error\.?$/.test(e.message || '');   // cross-origin script, details muted by the browser
+    try { var u = new URL(f, location.href); return /^https?:$/.test(u.protocol) && u.origin !== location.origin; }
+    catch (x) { return false; }
+  }
+  window.addEventListener('error', function (e) {
+    if (!(e instanceof ErrorEvent) || !isForeignError(e)) return;
+    e.stopImmediatePropagation();
+    try { tr('W', 'ignored error from another origin: ' + (e.message || 'error') + (e.filename ? ' @' + e.filename : '')); } catch (x) {}
+  });
   var adapters = {};
   var sink = null;
   var queue = [];
   var readyMsg = null;
   var lastInterstitial = 0;
   var prerollDone = false;
+  var booting = null;
   // Shared cooldown (config.general.minInterstitialIntervalSec, 0 = off): skip instead of queueing.
   function interstitial(a, placement) {
     var min = ((H5.config.general || {}).minInterstitialIntervalSec || 0) * 1000, now = Date.now();
@@ -115,6 +131,16 @@
     config: window.__H5_CONFIG__ || {},
     registerAdapter: function (a) { adapters[a.id] = a; },
 
+    // localStorage key of a save: 'h5:<gameId>:<key>'. Portals serve every game from one origin (GD, GM...), so a key
+    // without the game would let one game read another's save. gameId is written by the Packager (general.gameId:
+    // platform id from the config, else the build's product name). Saves under the old 'h5:<key>' are not read (decision 03/12).
+    gameId: function () {
+      var c = H5.config || {}, g = c.general || {}, p = c[c.platform] || {};
+      var id = g.gameId || p.gameKey || p.gameId || 'game';
+      return String(id).replace(/[\s:]+/g, '-');
+    },
+    saveKey: function (k) { return 'h5:' + H5.gameId() + ':' + k; },
+
     // Shared helper for adapters that must load a portal SDK themselves. Rejects on error/timeout.
     loadScript: function (src, ms) {
       return new Promise(function (resolve, reject) {
@@ -136,13 +162,21 @@
     // Called from h5sdk.jslib once Unity is up.
     attach: function (fn) {
       sink = fn;
+      if (!H5.engineStarted) {
+        // The engine is up even if createUnityInstance rejected (see the error filter above). Unity names kept for old pages.
+        H5.engineStarted = H5.unityStarted = true;
+        try { window.dispatchEvent(new Event('h5:enginestarted')); } catch (e) {}
+        try { window.dispatchEvent(new Event('h5:unitystarted')); } catch (e) {}
+      }
       if (readyMsg) fn(readyMsg);
       var q = queue; queue = [];
       for (var i = 0; i < q.length; i++) fn(q[i]);
     },
 
-    // Called by the page BEFORE Unity starts. Never rejects: falls back to a no-op adapter.
+    // Called by the page BEFORE the engine starts (or by the web SDK client). Never rejects: falls back to a no-op adapter.
+    // Idempotent: a second call returns the first call's promise.
     boot: function () {
+      if (booting) return booting;
       var cfg = H5.config;
       var qs = (location.search.match(/[?&]h5platform=([^&]+)/) || [])[1];
       var id = qs || cfg.platform;
@@ -164,7 +198,8 @@
       };
       var p;
       try { p = Promise.resolve(adapter.init ? adapter.init(cfg[adapter.id] || {}, H5) : true); } catch (e) { p = Promise.reject(e); }
-      return p.then(function () { done(true); }, function (e) { console.error(e); done(false); });
+      booting = p.then(function () { done(true); }, function (e) { console.error(e); done(false); });
+      return booting;
     },
 
     progress: function (p) { try { if (H5.adapter && H5.adapter.progress) H5.adapter.progress(p); } catch (e) {} },
@@ -219,7 +254,7 @@
     id: 'none',
     capabilities: {},
     showRewarded: function () { return Promise.resolve(true); },
-    save: function (k, v) { try { localStorage.setItem('h5:' + k, v); return Promise.resolve(); } catch (e) { return Promise.reject(e); } },
-    load: function (k) { try { return Promise.resolve(localStorage.getItem('h5:' + k)); } catch (e) { return Promise.reject(e); } }
+    save: function (k, v) { try { localStorage.setItem(H5.saveKey(k), v); return Promise.resolve(); } catch (e) { return Promise.reject(e); } },
+    load: function (k) { try { return Promise.resolve(localStorage.getItem(H5.saveKey(k))); } catch (e) { return Promise.reject(e); } }
   });
 })();

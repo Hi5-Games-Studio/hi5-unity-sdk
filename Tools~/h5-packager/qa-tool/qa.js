@@ -94,6 +94,15 @@
   var P = function (d) { return { s: 'pass', d: d || '' }; }, F = function (d) { return { s: 'fail', d: d }; },
     W = function (d) { return { s: 'warn', d: d }; }, N = function (d) { return { s: 'pending', d: d }; };
   var sec = function (ms) { return (ms / 1000).toFixed(1) + 's'; };
+  // Builds from other engines (hi5-build.json / packager detection) use the web SDK: name its API instead of Unity's.
+  var WEB_API = [[/Unity connects to the SDK \(H5SDK bootstrapped\)/g, 'Game connects to the SDK (Hi5.init)'],
+    [/LevelStarted \/ Completed \/ Failed/g, 'Hi5.levelStarted / levelCompleted / levelFailed'], [/(H5SDK|Hi5)\.GetLocale/g, 'Hi5.locale()'],
+    [/H5SDK\.SaveData/g, 'Hi5.save'], [/H5SDK\.LoadData|\bLoadData\b/g, 'Hi5.load'], [/GameReady\(\)/g, 'Hi5.gameReady()'],
+    [/Time\.timeScale/g, 'game loop speed'], [/OnPauseRequested/g, "Hi5.on('pause')"], [/OnMuteRequested/g, "Hi5.on('mute')"],
+    [/H5SdkBootstrapper missing or crashed/g, 'Hi5.init() never called or the game crashed'], [/H5QAHooks/g, 'Hi5.qa.register'],
+    [/\bH5SDK\b/g, 'Hi5'], [/\bUnity\b/g, 'the game']];
+  var isWeb = function () { return !!(info.engine && info.engine !== 'unity'); };
+  var api = function (t) { if (!t || !isWeb()) return t; WEB_API.forEach(function (x) { t = String(t).replace(x[0], x[1]); }); return t; };
 
   var CHECKS = [
     { id: 'sdk_init', g: '1. Build startup', title: 'SDK initializes', run: function (r) {
@@ -276,7 +285,7 @@
 
   function evaluate() {
     var r = cur || { index: 0, start: 0, calls: [], gameReady: [], loads: [], saves: [], errors: [], audio: [], ads: [], levels: {} };
-    return CHECKS.map(function (c) { var f0 = FEATURE_OF[c.g]; var v = f0 && REQUIRED[f0] && uses[f0] === 'no' ? { s: 'fail', d: 'Required: progress must be saved and loaded through H5SDK.SaveData / LoadData' } : skipped(c.g, c.id) ? { s: 'pass', d: 'Skipped - the game does not use this' } : c.run(r); if (cant[c.id] && v.s !== 'pass') v = { s: 'fail', d: 'Could not be triggered in the game.' }; return { id: c.id, confirm: c.confirm, group: c.g, title: c.title, status: v.s, detail: v.d }; });
+    return CHECKS.map(function (c) { var f0 = FEATURE_OF[c.g]; var v = f0 && REQUIRED[f0] && uses[f0] === 'no' ? { s: 'fail', d: 'Required: progress must be saved and loaded through H5SDK.SaveData / LoadData' } : skipped(c.g, c.id) ? { s: 'pass', d: 'Skipped - the game does not use this' } : c.run(r); if (cant[c.id] && v.s !== 'pass') v = { s: 'fail', d: 'Could not be triggered in the game.' }; return { id: c.id, confirm: c.confirm, group: c.g, title: api(c.title), status: v.s, detail: api(v.d) }; });
   }
 
   // ---- focused wizard: one case at a time ------------------------------------------------------
@@ -422,6 +431,7 @@
     if (c.kind === 'merge') { head = c.status === 'ask' ? 'Is the game actually ready at this moment?' : 'Start the game and wait until it is playable'; desc = c.status === 'ask' ? 'The SDK reported GameReady(). Look at the game: it must be fully loaded and playable right now.' : ''; }
     if (c.status === 'pass' && c.kind === 'check' && needAck(c)) { head = PASST[c.id] || c.title; desc = c.detail || ''; }
     if (c.status === 'fail') { head = FAILT[c.id] || (c.kind === 'ask' ? 'Progress saving is required.' : c.title); desc = c.detail || ''; veil = true; }
+    head = api(head); desc = api(desc);
     if (c.status === 'pass' && c.kind !== 'merge') veil = true;
     if (c.status === 'fail' && c.kind === 'merge') veil = false;
     if (c.kind === 'ask') veil = true;
@@ -499,10 +509,10 @@
           if (v === '' || v == null) continue;
           shown.push(k + '=' + (k === 'json' ? '<' + String(v).length + ' chars>' : JSON.stringify(v)));
         }
-        return 'Unity → ' + d.method + '(' + shown.join(', ') + ')' + (d.id ? ' #' + d.id : '');
+        return (isWeb() ? 'game → ' : 'Unity → ') + d.method + '(' + shown.join(', ') + ')' + (d.id ? ' #' + d.id : '');
       }
       case 'result': return 'result #' + d.id + ' ok=' + d.ok + (d.value ? ' value=' + String(d.value).slice(0, 120) : '');
-      case 'emit': return 'portal → Unity ' + JSON.stringify(d);
+      case 'emit': return (isWeb() ? 'portal → game ' : 'portal → Unity ') + JSON.stringify(d);
       case 'event': return 'event ' + d.type + (d.name ? ' (' + d.name + ')' : '');
       case 'progress': return 'loading ' + Math.round(d.p * 100) + '%';
       case 'ad': return d.kind + ' ' + d.phase + (d.placement ? ' [' + d.placement + ']' : '') + (d.completed != null ? ' completed=' + d.completed : '') + (d.reason ? ' ' + d.reason : '');
@@ -511,7 +521,7 @@
       case 'error': return d.text;
       case 'audio-context': return 'AudioContext ' + (d.state || '');
       case 'init': return 'QA adapter init ' + JSON.stringify(d.settings);
-      case 'attach': return 'Unity attached (H5.attach)';
+      case 'attach': return (isWeb() ? 'Game' : 'Unity') + ' attached (H5.attach)';
       default: return e.kind + ' ' + JSON.stringify(d);
     }
   }
@@ -550,13 +560,15 @@
     $('#meter-state').textContent = !d.contexts ? 'no context' : !d.running ? 'suspended - click game' : d.rms.toFixed(4);
   }
 
-  // storage
+  // storage: the QA adapter saves under 'h5qa:<gameId>:<key>' (gameId from the packager, same rule as the portal packages)
+  function savePrefix() { return 'h5qa:' + (info.gameId || 'game') + ':'; }
   function renderStorage() {
     var keys = [];
-    for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k.indexOf('h5qa:') === 0) keys.push(k); }
+    var pre = savePrefix();
+    for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k.indexOf(pre) === 0) keys.push(k); }
     keys.sort();
     $('#storage').innerHTML = keys.length ? keys.map(function (k) {
-      return '<div class="st-item"><div><b>' + esc(k.slice(5)) + '</b> <span class="muted">' + localStorage.getItem(k).length + ' chars</span></div>' +
+      return '<div class="st-item"><div><b>' + esc(k.slice(pre.length)) + '</b> <span class="muted">' + localStorage.getItem(k).length + ' chars</span></div>' +
         '<textarea data-k="' + esc(k) + '">' + esc(localStorage.getItem(k)) + '</textarea>' +
         '<div class="row"><button class="small" data-save="' + esc(k) + '">Apply</button><button class="small danger" data-del="' + esc(k) + '">Delete</button></div></div>';
     }).join('') : '<p class="muted">No data. Play the game until it saves.</p>';
@@ -570,7 +582,7 @@
   $('#btn-st-refresh').onclick = renderStorage;
   $('#btn-st-clear').onclick = function () {
     var del = [];
-    for (var i = 0; i < localStorage.length; i++) if (localStorage.key(i).indexOf('h5qa:') === 0) del.push(localStorage.key(i));
+    for (var i = 0; i < localStorage.length; i++) if (localStorage.key(i).indexOf(savePrefix()) === 0) del.push(localStorage.key(i));
     del.forEach(function (k) { localStorage.removeItem(k); });
     renderStorage();
   };
@@ -743,8 +755,8 @@
   }
   // ---------------------------------------------------------------- scenario tests (`qa --tests file.json`)
   // File: { "saveKey": "save_v1", "saveFormat": "typeMap" | "raw", "tests": [ { id, title, save, settings, steps[], expect[], timeoutMs } ] }
-  // Steps : hook:<cmd>  wait:<ms>  waitfor:<expect>  settings:<key>=<value>  reload  screenshot:<name>  hide:<ms>  mute:<ms>
-  // Expect: ad:<kind>:<open|close|completed|skipped|nofill>[:placement]   paused@ad   silent@ad   noerrors   gameready
+  // Steps : hook:<cmd>  wait:<ms>  waitfor:<expect>  settings:<key>=<value>  reload  mutereload  screenshot:<name>  hide:<ms>  mute:<ms>
+  // Expect: ad:<kind>:<open|close|completed|skipped|nofill>[:placement]   paused@ad   silent@ad   silent   audible   noerrors   gameready
   //         event:<type>   scene=<Name>   exists:<GameObject>   !exists:<GameObject>   hook:<cmd>=<value>
   //         save:<Type>.<field><op><value>   (op: = != > < >= <=)
   var testResults = [];
@@ -752,7 +764,7 @@
 
   function readSave() {
     if (!testFile) return null;
-    var raw = localStorage.getItem('h5qa:' + testFile.saveKey);
+    var raw = localStorage.getItem(savePrefix() + testFile.saveKey);
     if (raw == null) return null;
     try { return JSON.parse(raw); } catch (e) { return null; }
   }
@@ -799,6 +811,13 @@
       var st = r.states.filter(function (s) { return s.reason === 'adStart' && s.t >= since; });
       return { ok: st.length > 0 && st.every(function (s) { return s.timeScale === 0; }), detail: st.length ? 'timeScale ' + st.map(function (s) { return s.timeScale; }).join(',') : 'no game state reported' };
     }
+    // silent / audible: measured audio since the test start (or the last reload), after a short grace period.
+    if (x === 'silent' || x === 'audible') {
+      if (r.audioCtx !== 'running') return { ok: false, detail: 'audio not running (no user gesture yet)' };
+      var pk = maxRms(r, since + GRACE, now());
+      if (pk < 0) return { ok: false, detail: 'no audio samples yet' };
+      return x === 'silent' ? { ok: pk <= SILENT, detail: 'peak RMS ' + pk.toFixed(4) } : { ok: pk > AUDIBLE, detail: 'peak RMS ' + pk.toFixed(4) };
+    }
     if (x === 'noerrors') { var errs = r.errors.filter(function (e) { return e.t >= since; }); return { ok: !errs.length, detail: errs.length ? errs[0].text.slice(0, 160) : '' }; }
     if (x === 'gameready') return { ok: r.gameReady.length > 0, detail: r.gameReady.length + 'x' };
     if ((m = x.match(/^event:(.+)$/))) { var ev = (r.events || []).filter(function (e) { return e.t >= since && e.type === m[1]; }); return { ok: ev.length > 0, detail: ev.length + 'x' }; }
@@ -824,11 +843,11 @@
   function seedSave(save) {
     if (save) save = fill(save);
     var del = [];
-    for (var i = 0; i < localStorage.length; i++) if (localStorage.key(i).indexOf('h5qa:') === 0) del.push(localStorage.key(i));
+    for (var i = 0; i < localStorage.length; i++) if (localStorage.key(i).indexOf(savePrefix()) === 0) del.push(localStorage.key(i));
     del.forEach(function (k) { localStorage.removeItem(k); });
     if (!save) return;
     var v = testFile.saveFormat === 'raw' ? save : Object.keys(save).reduce(function (o, k) { o[k] = typeof save[k] === 'string' ? save[k] : JSON.stringify(save[k]); return o; }, {});
-    localStorage.setItem('h5qa:' + testFile.saveKey, JSON.stringify(v));
+    localStorage.setItem(savePrefix() + testFile.saveKey, JSON.stringify(v));
   }
   async function runTest(t) {
     var res = { id: t.id, title: t.title || t.id, status: 'pass', failures: [], log: [], seconds: 0 };
@@ -837,6 +856,7 @@
     var defaults = { interstitial: 'success', rewarded: 'success', adDurationSec: 2 };
     Object.keys(defaults).forEach(function (k) { settings[k] = defaults[k]; });
     Object.keys(t.settings || {}).forEach(function (k) { settings[k] = t.settings[k]; });
+    if (settings.muted) muteToggle();   // every test starts with the platform mute off
     // Unload the previous game first: while shutting down it may still save and would overwrite the seeded save.
     frame.src = 'about:blank';
     await sleep(800);
@@ -854,6 +874,8 @@
         else if ((m = s.match(/^waitfor:(.+?)(?::(\d+))?$/))) { var w = await eventually(m[1], since, m[2] ? +m[2] : timeout); if (!w.ok) throw new Error('waitfor ' + m[1] + ' failed: ' + w.detail); }
         else if ((m = s.match(/^settings:(\w+)=(.+)$/))) settings[m[1]] = m[1] === 'adDurationSec' ? +m[2] : m[2];
         else if (s === 'reload') { loadGame(); await waitFor(function () { return cur.gameReady.length; }, 120000); await sleep(2000); since = now() - 50; }
+        // Platform mute on, then reload: the platform keeps the mute while the game starts again (portal certification step).
+        else if (s === 'mutereload') { if (!settings.muted) muteToggle(); loadGame(true); await waitFor(function () { return cur.gameReady.length; }, 120000); await sleep(2000); since = now() - 50; }
         else if ((m = s.match(/^screenshot:(.+)$/))) await shot(t.id + '-' + m[1]);
         else if ((m = s.match(/^preset:(.+)$/))) { $('#preset').value = m[1]; applyPreset(m[1]); await sleep(1500); }
         else if ((m = s.match(/^hide:(\d+)$/))) { $('#btn-hide').click(); await sleep(+m[1]); $('#btn-hide').click(); }
@@ -872,6 +894,7 @@
       }
     } catch (e) { res.status = 'fail'; res.failures.push(e.message); }
     await shot(t.id + '-end');
+    if (settings.muted) muteToggle();
     res.seconds = Math.round((Date.now() - t0) / 1000);
     return res;
   }

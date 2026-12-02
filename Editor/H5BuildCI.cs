@@ -30,24 +30,47 @@ namespace H5PlatformSDK.Editor
 
         public static void Build()
         {
+            var args = Environment.GetCommandLineArgs();
+            string Arg(string name)
+            {
+                var i = Array.IndexOf(args, name);
+                return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+            }
+            var ok = Run(Arg("-h5Out"), args.Contains("-h5Development"));
+            if (Application.isBatchMode) EditorApplication.Exit(ok ? 0 : 1);
+        }
+
+        /// <summary>
+        /// The same build from an open Editor (agents call it through Unity MCP):
+        /// <c>H5PlatformSDK.Editor.H5BuildCI.BuildFromEditor("Builds/None/WEBGL_dev", true)</c>.
+        /// Blocks until the build ends and writes Builds/last-build.json; poll that file when the MCP call times out first.
+        /// Returns "OK &lt;path&gt;" or "FAILED: &lt;first error&gt;". Refuses while in Play Mode.
+        /// </summary>
+        public static string BuildFromEditor(string folder, bool development)
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) return "FAILED: exit Play Mode first";
+            var ok = Run(folder, development);
+            var r = JsonUtility.FromJson<Result>(File.ReadAllText(Path.Combine("Builds", "last-build.json")));
+            return ok ? "OK " + r.path : "FAILED: " + (r.errors.Length > 0 ? r.errors[0] : "see Builds/last-build.json");
+        }
+
+        private static bool Run(string folderArg, bool development)
+        {
             var started = DateTime.Now;
-            var result = new Result { unityVersion = Application.unityVersion };
+            var result = new Result { unityVersion = Application.unityVersion, development = development };
+            Directory.CreateDirectory("Builds");
+            File.WriteAllText(Path.Combine("Builds", "last-build.json"), "{\"ok\":false,\"running\":true,\"errors\":[]}");
             try
             {
-                var args = Environment.GetCommandLineArgs();
-                string Arg(string name)
-                {
-                    var i = Array.IndexOf(args, name);
-                    return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
-                }
-                result.development = args.Contains("-h5Development");
-                var folder = Arg("-h5Out") ?? "Builds/None/WEBGL_" + started.ToString("yyyyMMdd_HHmmss");
+                var folder = folderArg ?? "Builds/None/WEBGL_" + started.ToString("yyyyMMdd_HHmmss");
 
                 // In batchmode the player scripts are compiled by BuildPlayer with the defines set here, so a define
                 // change does not need the second run that the window's Build button asks for.
                 if (H5NeutralBuild.ApplySettings())
                     Debug.Log("[H5PlatformSDK] Removed legacy *_BUILD defines from WebGL settings.");
 
+                // Release builds get the same invariants as the window's Release build (see H5BuildSettingsModel.ApplyReleaseInvariants).
+                if (!result.development) H5PlatformSDK.Editor.Optimize.H5BuildSettingsModel.ApplyReleaseInvariants();
                 var report = H5NeutralBuild.BuildTo(folder, result.development);
                 result.path = Path.GetFullPath(folder);
                 result.ok = report.summary.result == BuildResult.Succeeded;
@@ -70,7 +93,7 @@ namespace H5PlatformSDK.Editor
             Directory.CreateDirectory("Builds");
             File.WriteAllText(Path.Combine("Builds", "last-build.json"), JsonUtility.ToJson(result, true));
             Debug.Log("[H5PlatformSDK] H5BuildCI: " + (result.ok ? "OK " + result.path : "FAILED"));
-            if (Application.isBatchMode) EditorApplication.Exit(result.ok ? 0 : 1);
+            return result.ok;
         }
     }
 }

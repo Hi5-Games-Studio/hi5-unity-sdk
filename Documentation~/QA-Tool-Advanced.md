@@ -64,10 +64,11 @@ node "$H5CLI" qa --in Builds/None/WEBGL_dev --headless --tests h5-tests.json [--
 ```
 - **save**: written to the QA storage before the game loads. `typeMap` = one key holding `{"Type": "<json>"}` (objects are
   stringified for you); `raw` = the object as is. `{today}` becomes the local date `yyyy-MM-dd`; `{nowTicks}` becomes the current UTC time in .NET ticks (for `DateTime.UtcNow.Ticks.ToString()` fields).
-- **steps**: `hook:<cmd>` · `wait:<ms>` · `waitfor:<expect>[:<ms>]` · `settings:<key>=<value>` · `reload` · `preset:<WxH|fit>` ·
-  `screenshot:<name>` · `hide:<ms>` · `mute:<ms>`
+- **steps**: `hook:<cmd>` · `wait:<ms>` · `waitfor:<expect>[:<ms>]` · `settings:<key>=<value>` · `reload` · `mutereload`
+  (platform mute on, then reload; the mute stays on, as on a portal) · `preset:<WxH|fit>` · `screenshot:<name>` · `hide:<ms>` · `mute:<ms>`
 - **expect** (polled until true, 8 s; a leading `!` = must stay false): `ad:<kind>:<open|close|completed|skipped|nofill>[:placement]` ·
-  `paused@ad` · `silent@ad` · `noerrors` · `gameready` · `event:<type>` · `scene=<Name>` · `exists:<GameObject>` / `!exists:` ·
+  `paused@ad` · `silent@ad` · `silent` / `audible` (audio since the test start or the last reload; needs a user gesture in a
+  normal browser, headless Chrome plays without one) · `noerrors` · `gameready` · `event:<type>` · `scene=<Name>` · `exists:<GameObject>` / `!exists:` ·
   `hook:<cmd><op><value>` · `save:<Type>.<field><op><value>` (op `= != > < >= <=`)
 - **Hooks** (`H5PlatformSDK.H5QAHooks`, `#if DEVELOPMENT_BUILD || UNITY_EDITOR`): built in `scene`, `timeScale`, `exists:<name>`,
   `tap:<button name>`, `call:<Component>.<Method>` (public, parameterless); games add their own with
@@ -82,7 +83,7 @@ steps and expectations and exits Play Mode; **all tests run even when some fail*
 Report: `Library/H5SDK/qa-editor-report.json`, screenshots `Library/H5SDK/qa-editor-screens/`, summary in the Console.
 - Simulated like the qa adapter: interstitial/rewarded with `success` / `nofill` / `skip` and the pause+mute bracket, `hide:`, `mute:`,
   `reload` (Play Mode restarts, the save is kept).
-- Differences: `preset:` is skipped (browser only); `silent@ad` is read from `AudioListener` (pause / volume 0), not measured.
+- Differences: `preset:` is skipped (browser only); `silent@ad`, `silent` and `audible` are read from `AudioListener` (pause / volume 0), not measured.
 - Browser-only problems still need the build run: compression/loading, real audio, tab visibility, `Screen.safeArea` in the
   browser, WebGL-only code (`#if UNITY_WEBGL && !UNITY_EDITOR`).
 

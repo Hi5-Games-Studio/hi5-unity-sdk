@@ -65,11 +65,102 @@ function scanFramework(inDir) {
   return out;
 }
 
+// HTML5 builds from other engines (Phaser, plain JS...): portal SDK URLs that must not be in the game's own files. Only long,
+// specific strings (no short names like 'YG2', which minified bundles can contain by chance).
+const FORBIDDEN_WEB_SDK = [
+  ['bridge.playgama.com', 'Playgama Bridge'], ['playgama-bridge', 'Playgama Bridge'],
+  ['html5.api.gamedistribution.com', 'GameDistribution SDK'], ['api.gamemonetize.com', 'GameMonetize SDK'],
+  ['sdk.crazygames.com', 'CrazyGames SDK'], ['sdk.games.yandex.ru', 'Yandex Games SDK'], ['cdn.y8.com/minimal-sdk', 'Y8 SDK'],
+  ['sdk.minigame.vip', 'MiniGame SDK'], ['api.mi-img.com/global-game', 'Xiaomi SDK'],
+];
+const ENGINES = ['unity', 'phaser', 'cocos', 'web'];
+
+/** Reads hi5-build.json (null when absent). Throws on invalid JSON. */
+function readBuildInfo(inDir) {
+  const f = path.join(inDir, 'hi5-build.json');
+  if (!fs.existsSync(f)) return null;
+  return JSON.parse(fs.readFileSync(f, 'utf8'));
+}
+
+/** Engine of a neutral build: hi5-build.json "engine", else Unity when Build/*.loader.js exists, else 'web'. */
+function detectEngine(inDir) {
+  let info = null;
+  try { info = readBuildInfo(inDir); } catch (e) { /* reported by validateInput */ }
+  if (info && typeof info.engine === 'string' && ENGINES.includes(info.engine.toLowerCase())) return info.engine.toLowerCase();
+  const b = path.join(inDir, 'Build');
+  if (fs.existsSync(b) && fs.readdirSync(b).some(n => /\.loader\.js$/.test(n))) return 'unity';
+  return 'web';
+}
+
+// Save namespace (CU-z8q7hc0gna, decided 03/12): the runtime stores saves under 'h5:<gameId>:<key>'. gameId = the platform's
+// own id from the config when it has one, else the build's product name (hi5-build.json "name", Unity productName, <title>).
+const PLATFORM_GAME_ID = { gamedistribution: 'gameKey', gamemonetize: 'gameId', y8: 'gameId' };
+function safeId(v) { return String(v).trim().replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^-+|-+$/g, ''); }
+function buildName(inDir) {
+  let info = null;
+  try { info = readBuildInfo(inDir); } catch (e) { /* reported by validateInput */ }
+  if (info && typeof info.name === 'string' && info.name.trim()) return info.name;
+  let html = '';
+  try { html = fs.readFileSync(path.join(inDir, 'index.html'), 'utf8'); } catch (e) { return ''; }
+  const m = html.match(/productName\s*:\s*("(?:[^"\\]|\\.)*")/);   // Unity H5Neutral template: productName: "..."
+  if (m) { try { return JSON.parse(m[1]); } catch (e) { /* fall through */ } }
+  return ((html.match(/<title>([^<]*)<\/title>/i) || [])[1] || '').trim();
+}
+function deriveGameId(config, platform, inDir, fallback) {
+  const field = PLATFORM_GAME_ID[platform];
+  const own = field && config[platform] ? config[platform][field] : null;
+  return safeId(own != null && own !== '' ? own : '') || safeId(buildName(inDir)) || safeId(fallback || '') || 'game';
+}
+
+function walkFiles(dir, rel, out) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === 'node_modules' || e.name.startsWith('.')) continue;
+    const r = rel ? rel + '/' + e.name : e.name;
+    if (e.isDirectory()) walkFiles(path.join(dir, e.name), r, out); else out.push(r);
+  }
+  return out;
+}
+
+/** Checks for a non-Unity HTML5 build. */
+function validateWeb(inDir, html, engine, errors, warnings) {
+  for (const m of ['<!-- H5:HEAD -->', '<!-- H5:BODY_END -->']) {
+    if (!html.includes(m)) errors.push(`index.html is missing marker ${m} - either this is an already-packaged build (package from the neutral build output) or the markers were not added: put <!-- H5:HEAD --> in <head> before the game's scripts and <!-- H5:BODY_END --> before </body>.`);
+  }
+  if (html.indexOf('<!-- H5:HEAD -->') > html.search(/<\/head>/i) && /<\/head>/i.test(html)) errors.push('<!-- H5:HEAD --> must be inside <head>.');
+  for (const m of html.matchAll(/\b(?:src|href)\s*=\s*["'](\/(?!\/)[^"']*)["']/gi)) {
+    errors.push(`index.html uses the absolute path '${m[1]}' - portals serve the game from a sub-folder; use relative paths ('./...'; Vite: base: './').`);
+  }
+  for (const m of html.matchAll(/<script[^>]+src=["']((?:https?:)?\/\/[^"']+)["']/gi)) {
+    warnings.push(`index.html loads an external script '${m[1]}' - ship every file inside the build (some portals refuse external scripts).`);
+  }
+  const files = walkFiles(inDir, '', []);
+  if (files.length > 5000) warnings.push(`${files.length} files - some portals limit the number of files in a zip; merge small assets.`);
+  let sdkFound = false;
+  for (const f of files.filter(n => /\.(m?js|html)$/i.test(n))) {
+    const full = path.join(inDir, f);
+    if (fs.statSync(full).size > 50 * 1048576) continue;
+    const text = fs.readFileSync(full, 'latin1');
+    if (text.includes('Hi5 web SDK') || text.includes('__hi5Sdk')) sdkFound = true;
+    for (const [sym, name] of FORBIDDEN_WEB_SDK) {
+      if (text.includes(sym)) errors.push(`${f} references '${sym}' - the build still contains ${name}; use the Hi5 SDK instead (the packager adds the portal SDK).`);
+    }
+  }
+  if (!sdkFound) warnings.push('Hi5 SDK not found in the build (hi5-sdk.js) - ads, saves and pause/mute will not reach the portal.');
+  if (!files.includes('hi5-build.json')) warnings.push(`hi5-build.json not found - engine guessed as '${engine}'. Add { "name": "My Game", "engine": "phaser", "engineVersion": "...", "sdkVersion": "...", "buildVersion": "..." }.`);
+}
+
 function validateInput(inDir, extra) {
   const errors = [];
   if (!fs.existsSync(inDir) || !fs.statSync(inDir).isDirectory()) return [`Input folder not found: ${inDir}`];
   const index = path.join(inDir, 'index.html');
-  if (!fs.existsSync(index)) { errors.push('index.html not found in input folder. Point --in at the WebGL build folder (the one that contains index.html and Build/).'); return errors; }
+  if (!fs.existsSync(index)) { errors.push('index.html not found in input folder. Point --in at the build folder (the one that contains index.html).'); return errors; }
+  try { readBuildInfo(inDir); } catch (e) { errors.push('hi5-build.json is not valid JSON: ' + e.message); }
+  const engine = detectEngine(inDir);
+  if (extra) extra.engine = engine;
+  if (engine !== 'unity') {
+    validateWeb(inDir, fs.readFileSync(index, 'utf8'), engine, errors, extra && extra.warnings ? extra.warnings : []);
+    return errors;
+  }
   const buildDir = path.join(inDir, 'Build');
   if (!fs.existsSync(buildDir)) errors.push('Build/ folder not found.');
   else {
@@ -95,6 +186,8 @@ function packageOne(opts, platform) {
   const stageOnly = !!opts.stageOnly;
   const profile = JSON.parse(fs.readFileSync(profilePath, 'utf8'));
   const config = opts.config || {};
+  const engine = opts.engine || 'unity';
+  if (profile.engines && !profile.engines.includes(engine)) { result.errors.push(`${profile.name || platform} packages support ${profile.engines.join(', ')} builds only (this build: ${engine}).`); return result; }
   const outAbs = path.resolve(opts.out), inAbs = path.resolve(opts.in);
   if (outAbs === inAbs || outAbs.startsWith(inAbs + path.sep)) { result.errors.push('--out must not be inside --in (it would be copied into itself). Use a sibling folder, e.g. Builds/Packages.'); return result; }
 
@@ -128,7 +221,9 @@ function packageOne(opts, platform) {
   }
 
   // Config slice: only the selected platform's values are baked in.
-  const slice = { platform, general: config.general || {}, [platform]: config[platform] || {} };
+  const gameId = deriveGameId(config, platform, inAbs, opts.name);
+  if (stageOnly) result.gameId = gameId;   // for the QA tool; report.json results keep their shape
+  const slice = { platform, general: Object.assign({}, config.general || {}, { engine, gameId }), [platform]: config[platform] || {} };
   const configScript = `<script>window.__H5_CONFIG__ = ${JSON.stringify(slice)};</script>`;
   const scriptTags = [];
   for (const u of profile.headScriptUrls || []) scriptTags.push(`<script src="${u}"></script>`);
@@ -172,9 +267,11 @@ function run(opts) {
   const extra = { warnings: [] };
   const inputErrors = validateInput(opts.in, extra);
   report.warnings = extra.warnings;
+  if (extra.engine) report.engine = extra.engine;   // 'unity' | 'phaser' | 'cocos' | 'web' (added in 2.1.3)
   if (!opts.platforms.length) inputErrors.push('No platform selected. Use --platform <id>[,<id>] or --platform all');
   if (inputErrors.length) { report.ok = false; report.errors = inputErrors; return report; }
-  for (const p of opts.platforms) report.results.push(packageOne(opts, p));
+  const withEngine = Object.assign({}, opts, { engine: extra.engine });
+  for (const p of opts.platforms) report.results.push(packageOne(withEngine, p));
   fs.rmSync(path.join(opts.out, '_stage'), { recursive: true, force: true });
   report.ok = report.results.every(r => r.ok);
   fs.mkdirSync(opts.out, { recursive: true });
@@ -187,9 +284,10 @@ function stage(opts, platform) {
   const extra = { warnings: [] };
   const errors = validateInput(opts.in, extra);
   if (errors.length) return { platform, ok: false, errors, warnings: extra.warnings };
-  const r = packageOne(Object.assign({}, opts, { stageOnly: true }), platform);
+  const r = packageOne(Object.assign({}, opts, { stageOnly: true, engine: extra.engine }), platform);
+  r.engine = extra.engine;
   r.warnings = (r.warnings || []).concat(extra.warnings);
   return r;
 }
 
-module.exports = { run, stage, validateInput, PLATFORMS, ALL_PROFILES };
+module.exports = { run, stage, validateInput, detectEngine, deriveGameId, PLATFORMS, ALL_PROFILES };

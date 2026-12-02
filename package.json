@@ -1,7 +1,7 @@
 {
   "name": "com.hi5games.h5platformsdk",
   "displayName": "H5 Platform SDK",
-  "version": "2.1.1",
+  "version": "2.1.3",
   "unity": "6000.3",
   "description": "Tools to prepare, optimize and test a Unity WebGL build for HTML5 game distribution: runtime SDK facade (ads, saves, lifecycle), build-size tools and a QA tool.",
   "documentationUrl": "https://github.com/Hi5-Games-Studio/hi5-unity-sdk",

@@ -25,7 +25,8 @@ function usage() {
 
 Commands:
   package   --in <webgl-build-dir> --platform <a,b|all> --out <dir> [--config h5-config.json] [--name Game] [--version 1.0.0] [--json]
-  validate  --in <webgl-build-dir> [--json]
+  validate  --in <build-dir> [--json]
+            Unity WebGL (H5Neutral template) or HTML5 build with the two H5 markers (engine from hi5-build.json).
   list      [--json]
 ${internal.usage}  build     [--project .] [--out Builds/None/WEBGL_<time>] [--development] [--unity <Unity binary>] [--log <file>] [--json]
             Neutral WebGL build in Unity batchmode (close the Editor on that project first).
@@ -53,7 +54,7 @@ try {
     const extra = { warnings: [] };
     const errors = validateInput(path.resolve(a.in), extra);
     extra.warnings.forEach(w => console.error('WARN: ' + w));
-    out(a, { ok: !errors.length, errors }, errors.length ? errors.join('\n') : 'OK');
+    out(a, Object.assign({ ok: !errors.length, errors }, extra.engine ? { engine: extra.engine } : {}), errors.length ? errors.join('\n') : 'OK' + (extra.engine ? ` (${extra.engine} build)` : ''));
     process.exit(errors.length ? 1 : 0);
   }
   if (cmd === 'package') {
@@ -114,11 +115,16 @@ function qa(a) {
   if (!r.ok) { console.error('FAIL qa package:\n  - ' + r.errors.join('\n  - ')); process.exit(1); }
   const html = fs.readFileSync(path.join(r.dir, 'index.html'), 'utf8');
   const title = ((html.match(/<title>([^<]*)<\/title>/i) || [])[1] || path.basename(inDir)).trim();
-  const buildFiles = fs.readdirSync(path.join(r.dir, 'Build')).map(n => ({ name: n, size: fs.statSync(path.join(r.dir, 'Build', n)).size }));
+  // Unity: the files in Build/. Other engines: every file of the build (largest first, top 30).
+  const sizeOf = (rel) => fs.statSync(path.join(r.dir, rel)).size;
+  const listAll = (dir, rel) => fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap(e => e.isDirectory() ? listAll(dir, path.join(rel, e.name)) : [path.join(rel, e.name)]);
+  const buildFiles = fs.existsSync(path.join(r.dir, 'Build'))
+    ? fs.readdirSync(path.join(r.dir, 'Build')).map(n => ({ name: n, size: sizeOf(path.join('Build', n)) }))
+    : listAll(r.dir, '').filter(n => !/^h5-(bridge|adapter)\.js$/.test(n)).map(n => ({ name: n.split(path.sep).join('/'), size: sizeOf(n) })).sort((x, y) => y.size - x.size).slice(0, 30);
   const reportPath = path.resolve(a.report || 'qa-report.json');
   const shotsDir = path.join(path.dirname(reportPath), 'qa-screens');
   let chrome = null;
-  const info = { name: title, buildDir: inDir, buildFiles, tool: require('../package.json').version };
+  const info = { name: title, gameId: r.gameId, buildDir: inDir, buildFiles, engine: r.engine || 'unity', tool: require('../package.json').version };
   let tests = null;
   if (a.tests) {
     try { tests = JSON.parse(fs.readFileSync(path.resolve(a.tests), 'utf8')); }
