@@ -37,7 +37,30 @@ mergeInto(LibraryManager.library, {
     // SDK's own pause/resume.
     var suppressed = false;
 
+    // Mute in JS too: the C# mute (OnVisibilityChanged -> RaiseMuteRequested) only lands once the Unity
+    // loop runs, and browsers throttle or stop it in a hidden tab, so BGM kept playing. Suspending Unity's
+    // WebAudio context stops all sound at once (Unity's own statechange handler pauses/resumes its sources).
+    // Runs even while suppressed (an ad is showing): a hidden tab never needs sound. Only resumes a context
+    // this code suspended, so it never undoes a suspend done by someone else.
+    var audioSuspendedByUs = false;
+    function audioCtx() {
+      try { return (typeof WEBAudio !== "undefined" && WEBAudio && WEBAudio.audioContext) || null; } catch (e) { return null; }
+    }
+    function syncAudio(hidden) {
+      var ctx = audioCtx();
+      if (!ctx) return;
+      try {
+        if (hidden) {
+          if (ctx.state === "running") { audioSuspendedByUs = true; ctx.suspend().catch(function () {}); }
+        } else if (audioSuspendedByUs) {
+          audioSuspendedByUs = false;
+          if (ctx.state === "suspended") ctx.resume().catch(function () {});
+        }
+      } catch (e) {}
+    }
+
     function send(hidden) {
+      syncAudio(hidden);
       if (suppressed) return;
       if (hidden === lastHidden) return;
       lastHidden = hidden;

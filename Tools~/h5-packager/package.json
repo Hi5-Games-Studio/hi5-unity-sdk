@@ -1,6 +1,6 @@
 {
   "name": "h5-packager",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "description": "Packages one neutral build (Unity WebGL with the H5Neutral template, or an HTML5 build with the H5 markers) into per-portal zips. Zero dependencies.",
   "bin": { "h5-packager": "bin/h5-packager.js" },
   "engines": { "node": ">=18" },

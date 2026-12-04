@@ -75,20 +75,31 @@ const FORBIDDEN_WEB_SDK = [
 ];
 const ENGINES = ['unity', 'phaser', 'cocos', 'web'];
 
+/** Name of the build info file: hi5-build.json, or hi5-build.<md5>.json (Cocos 3.x md5Cache renames build-template files). */
+function buildInfoName(inDir) {
+  if (fs.existsSync(path.join(inDir, 'hi5-build.json'))) return 'hi5-build.json';
+  let names = [];
+  try { names = fs.readdirSync(inDir); } catch (e) { return null; }
+  return names.find(n => /^hi5-build\.[0-9a-f]+\.json$/.test(n)) || null;
+}
+
 /** Reads hi5-build.json (null when absent). Throws on invalid JSON. */
 function readBuildInfo(inDir) {
-  const f = path.join(inDir, 'hi5-build.json');
-  if (!fs.existsSync(f)) return null;
+  const name = buildInfoName(inDir);
+  if (!name) return null;
+  const f = path.join(inDir, name);
   return JSON.parse(fs.readFileSync(f, 'utf8'));
 }
 
-/** Engine of a neutral build: hi5-build.json "engine", else Unity when Build/*.loader.js exists, else 'web'. */
+/** Engine of a neutral build: hi5-build.json "engine", else Unity when Build/*.loader.js exists, else Cocos by its output layout, else 'web'. */
 function detectEngine(inDir) {
   let info = null;
   try { info = readBuildInfo(inDir); } catch (e) { /* reported by validateInput */ }
   if (info && typeof info.engine === 'string' && ENGINES.includes(info.engine.toLowerCase())) return info.engine.toLowerCase();
   const b = path.join(inDir, 'Build');
   if (fs.existsSync(b) && fs.readdirSync(b).some(n => /\.loader\.js$/.test(n))) return 'unity';
+  // Cocos Creator web-mobile/web-desktop output: 3.x has cocos-js/, 2.4.x has cocos2d-js(-min)[.<md5>].js at the root.
+  if (fs.existsSync(path.join(inDir, 'cocos-js')) || fs.readdirSync(inDir).some(n => /^cocos2d-js(-min)?(\.[0-9a-f]+)?\.js$/.test(n))) return 'cocos';
   return 'web';
 }
 
@@ -146,7 +157,7 @@ function validateWeb(inDir, html, engine, errors, warnings) {
     }
   }
   if (!sdkFound) warnings.push('Hi5 SDK not found in the build (hi5-sdk.js) - ads, saves and pause/mute will not reach the portal.');
-  if (!files.includes('hi5-build.json')) warnings.push(`hi5-build.json not found - engine guessed as '${engine}'. Add { "name": "My Game", "engine": "phaser", "engineVersion": "...", "sdkVersion": "...", "buildVersion": "..." }.`);
+  if (!buildInfoName(inDir)) warnings.push(`hi5-build.json not found - engine guessed as '${engine}'. Add { "name": "My Game", "engine": "phaser", "engineVersion": "...", "sdkVersion": "...", "buildVersion": "..." }.`);
 }
 
 function validateInput(inDir, extra) {

@@ -2,6 +2,11 @@
 
 Changes that matter when you integrate the SDK and prepare your build.
 
+## 2.1.4
+
+- **Long ads keep the game muted until they close, and rewards are not lost.** Previously an ad running past 90 seconds resumed the game sound and gave no reward when closed. Re-package your build to get the fix.
+- **Sound stops as soon as the tab is hidden.** Rebuild to get the fix.
+
 ## 2.1.3
 
 - **Saves are kept per game.** Games hosted on the same site no longer read each other's saves. Saves made with earlier versions on those sites are not carried over, so check the data you load (see *Storage*). In the QA tool, *Game Storage* shows only the game you are testing.
