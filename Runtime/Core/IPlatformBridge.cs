@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace H5PlatformSDK.Core
 {
@@ -14,6 +15,8 @@ namespace H5PlatformSDK.Core
         bool IsBannerSupported { get; }
         bool IsAdvancedBannersSupported { get; }
         bool IsAdBlockDetected { get; }
+        bool IsIapSupported { get; }
+        bool IsAnalyticsSupported { get; }
 
         void Init(H5SdkConfig config, Action onReady);
 
@@ -41,6 +44,12 @@ namespace H5PlatformSDK.Core
 
         void GetPlayerName(Action<bool, string> onComplete);
         void GetLocale(Action<string> onComplete);
+
+        void GetCatalog(Action<IReadOnlyList<H5Product>> onComplete);
+        void GetPurchases(Action<IReadOnlyList<H5Purchase>> onComplete);
+        void Purchase(string productId, Action<H5PurchaseResult> onComplete);
+        void ConsumePurchase(string productId, Action<bool> onComplete);
+        void TrackEvent(string name, IDictionary<string, object> parameters);
 
         string DebugStatusString();
     }

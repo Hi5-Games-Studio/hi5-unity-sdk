@@ -2,6 +2,48 @@
 
 Changes that matter when you integrate the SDK and prepare your build.
 
+## 2.2.0-rc.1 (release candidate)
+
+First build with the in-app purchase and analytics API. Install it by tag: `https://github.com/Hi5-Games-Studio/hi5-unity-sdk.git#v2.2.0-rc.1`. Everything from 2.1.5 to 2.1.10 below is in it. Games built with 2.1.x keep working; re-package them to get the runtime fixes.
+
+- **In-app purchases and analytics API (new, additive).** `H5SDK.IsIapSupported`, `GetCatalog`, `GetPurchases`, `Purchase`, `ConsumePurchase`, `IsAnalyticsSupported`, `TrackEvent`, a standard event set and a ready C# helper. **No platform sells items yet**: purchase calls answer "not supported" safely, so build your shop to hide itself. Real purchases will start on Playgama in a later release. **Analytics** reach Playgama; elsewhere `TrackEvent` does nothing. Neither has been checked on the real platform yet. Guide: `Documentation~/api/iap-analytics.md`.
+- **Playgama Bridge updated to 2.5.1** (in the packages we build; nothing for you to do).
+- **Ads and sound fixes** (2.1.4 to 2.1.7): long ads keep the game muted until they close, sound stops when the tab is hidden, a mute that is already on survives a reload, and the QA tool counts an ad only after its step began.
+- **QA tool:** guided certification steps, *Initial Load Size* (shown, never blocks), `qa --headless` for containers.
+- **Custom `IPlatformBridge` implementations** (rare): the interface gained 7 members. If you wrote your own bridge class, add them (return `false` / empty / no-op).
+
+## 2.1.10
+
+- **QA tool: Initial Load Size is measured once per session**, at the first game load; reloading the game keeps the number. Re-package; no rebuild.
+
+## 2.1.9
+
+- **QA tool: Initial Load Size always finishes.** If the game does not send `GameReady()`, the tool stops waiting after 60 s and shows what was measured so far (a warning, never blocks Submit), or "not measured" with the reason. Re-package; no rebuild.
+
+## 2.1.8
+
+- **QA tool: Initial Load Size.** After *Build startup* the tool shows how much the game downloads before `GameReady()` (after decompression): under 5 MB excellent, under 10 MB good, under 30 MB acceptable, 30 MB or more is a warning with a link to the optimization guide. A warning never blocks Submit. Re-package; no rebuild.
+
+## 2.1.7
+
+- **Mute held across a reload.** When the platform is already muting as the game starts, the runtime repeats the mute when the game calls `GameReady()` (and again after 1.5 s and 5 s). Games that subscribe to `OnMuteRequested` late no longer start with sound. Re-package; no rebuild.
+- **QA tool: an ad counts only after its step began.** Interstitial / Rewarded steps no longer pass from ads shown in earlier steps. A failed background check (`ad_silent`, `ad_resume`, ...) now fails its step, so the tool no longer shows 100% for a report that fails the certification.
+- **QA tool: `qa --skip <steps>`** shows steps kept from an earlier build as "Kept" and does not test them again. `startup` always runs.
+- **Playgama Bridge updated to 2.5.1**; the Playgama adapter no longer stops the page from starting if `initialize()` is rejected.
+- **In-app purchases and analytics API (additive):** `H5SDK.IsIapSupported`, `GetCatalog`, `GetPurchases`, `Purchase`, `ConsumePurchase`, `TrackEvent` (web: `Hi5.iap`, `Hi5.analytics`). Playgama sends analytics events; no portal sells items yet, so purchase calls answer "not supported". See `Documentation~/api/iap-analytics.md`.
+- **`doctor`:** new `webgl-trap` and `release-settings` groups (warnings for code that compiles but breaks on WebGL).
+
+## 2.1.6
+
+- **QA tool: answered steps stay answered.** Ads the game shows in a later step no longer ask the rewarded / interstitial questions again. *Restart test* asks them again.
+- **QA tool: reload and full screen** are icons at the bottom left of the game in the guided steps.
+- **QA tool in the Hi5 portal:** a *Submit game* button replaces *Export report*. The stand-alone tool keeps *Export report*.
+
+## 2.1.5
+
+- **QA tool runs headless in Linux containers.** `qa --headless` adds the Chrome flags a container needs, and stops at once with Chrome's error if Chrome fails to start.
+- **QA tool certification sessions for the Hi5 portal** (`qa --session`). Without `--session` nothing changes.
+
 ## 2.1.4
 
 - **Long ads keep the game muted until they close, and rewards are not lost.** Previously an ad running past 90 seconds resumed the game sound and gave no reward when closed. Re-package your build to get the fix.

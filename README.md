@@ -73,6 +73,7 @@ The **H5 Platform SDK** window previews every change before it applies it, suppo
 | **Ads** | Interstitial and rewarded ads with a strict callback contract (a close callback always fires, rewards only on a real view), plus banners |
 | **Game lifecycle** | `GameReady`, level started/completed/failed, pause/resume, restart events |
 | **Pause and mute** | Platform pause and mute requests delivered as events for you to apply |
+| **In-app purchases and analytics** (preview) | Shop hides itself where purchases are not available; custom analytics events. See [IAP and analytics](Documentation~/api/iap-analytics.md) |
 | **Storage** | Asynchronous `SaveData` / `LoadData` that persists across page reloads |
 | **Player and locale** | Player name and language, with a fallback when the platform has none |
 | **Editor simulation** | Ads and saves are simulated in Play Mode, so you can test without a WebGL build |

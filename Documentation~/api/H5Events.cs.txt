@@ -1,0 +1,24 @@
+// Copy to your project as H5Events.cs. One method per standard analytics event
+// (see iap-analytics.md). Fire and forget; safe on platforms without analytics.
+// Do not add game_ready or level_started/completed/failed: H5SDK reports them.
+using System.Collections.Generic;
+
+public static class H5Events
+{
+    static void Send(string name, params (string key, object value)[] p)
+    {
+        var d = new Dictionary<string, object>();
+        foreach (var kv in p) d[kv.key] = kv.value;
+        H5SDK.TrackEvent(name, d);
+    }
+
+    public static void TutorialStep(int step, string name) => Send("tutorial_step", ("step", step), ("name", name));
+    public static void LevelFailedReason(int level, string reason) => Send("level_failed_reason", ("level", level), ("reason", reason));
+    public static void AdOfferShown(string placement, string type) => Send("ad_offer_shown", ("placement", placement), ("type", type));
+    public static void ShopOpened(string source) => Send("shop_opened", ("source", source));
+    public static void ItemBought(string itemId, double priceUsd) => Send("item_bought", ("item_id", itemId), ("price_usd", priceUsd));
+    public static void CurrencyEarned(string currency, int amount, string source) => Send("currency_earned", ("currency", currency), ("amount", amount), ("source", source));
+    public static void CurrencySpent(string currency, int amount, string sink) => Send("currency_spent", ("currency", currency), ("amount", amount), ("sink", sink));
+    public static void FeatureUsed(string feature, string value) => Send("feature_used", ("feature", feature), ("value", value));
+    public static void SettingsChanged(string setting, string value) => Send("settings_changed", ("setting", setting), ("value", value));
+}
