@@ -37,6 +37,10 @@ ${internal.usage}  build     [--project .] [--out Builds/None/WEBGL_<time>] [--d
             --headless [--timeout 90] [--chrome <path>]: automatic run in headless Chrome, writes the report and
             screenshots (qa-screens/ next to the report), exit code 1 if any check fails.
             --tests <h5-tests.json> [--only id1,id2]: also run scenario tests (development build); see QA-Tool.md.
+            --session <id> [--build-id <id>] [--embed-origin <https://host>]: certification session for a portal
+            (report schema 2, build sha256, session event log); see QA-Tool-Advanced.md "Portal certification".
+            --skip <ids>: steps the portal keeps from an earlier build (save,rewarded,interstitial,system,scale; not startup):
+            shown as "Kept", not tested again, do not block Submit. Report and event log unchanged.
 
 Platforms: ${PLATFORMS.join(', ')}
 Exit codes: 0 ok, 1 package/validation failed, 2 usage error.`);
@@ -73,6 +77,7 @@ try {
       if (report.errors) report.errors.forEach(e => console.error('ERROR: ' + e));
       (report.warnings || []).forEach(w => console.error('WARN: ' + w));
       for (const r of report.results) {
+        (r.warnings || []).forEach(w => console.error(`WARN (${r.platform}): ` + w));
         if (r.ok) console.log(`OK   ${r.platform}: ${r.zip} (${(r.sizeBytes / 1048576).toFixed(2)} MB, ${r.files} files)`);
         else console.error(`FAIL ${r.platform}:\n  - ` + r.errors.join('\n  - '));
       }
@@ -106,8 +111,90 @@ function printUrls(host, port, p) {
   if (host === '0.0.0.0') for (const ip of lanAddresses()) console.log(`  LAN (phone on the same Wi-Fi): http://${ip}:${port}${p}`);
 }
 
+function readBody(req, max, cb) {
+  let body = '', size = 0, over = false;
+  req.on('data', (c) => { size += c.length; if (size > max) { over = true; req.destroy(); } else body += c; });
+  req.on('end', () => cb(over ? new Error('too large') : null, body));
+  req.on('error', (e) => cb(e));
+}
+
+/** sha256 of the build: one line per file ("<sha256>  <bytes>  <posix path>", sorted by path), then sha256 of those lines. */
+function hashBuild(dir) {
+  const crypto = require('crypto');
+  const walk = (rel) => fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(rel, e.name)) : e.isFile() ? [path.join(rel, e.name)] : []);
+  const files = walk('').map(f => f.split(path.sep).join('/')).sort();
+  let bytes = 0;
+  const lines = files.map((f) => {
+    const buf = fs.readFileSync(path.join(dir, f)); bytes += buf.length;
+    return `${crypto.createHash('sha256').update(buf).digest('hex')}  ${buf.length}  ${f}`;
+  });
+  return { sha256: crypto.createHash('sha256').update(lines.join('\n') + '\n').digest('hex'), files: files.length, bytes };
+}
+
+/**
+ * Portal certification session (`qa --session`). Null without --session.
+ * Event log: <report>.events.jsonl, one JSON line per event with a hash chain (h = sha256(previous h + line without h)).
+ */
+function certSession(a, inDir, reportPath) {
+  if (a.session == null) return null;
+  const crypto = require('crypto');
+  const session = String(a.session);
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(session)) { console.error('ERROR: --session must be 1-64 characters A-Z a-z 0-9 _ -'); process.exit(2); }
+  const buildId = a['build-id'] != null ? String(a['build-id']) : null;
+  if (buildId != null && !/^[A-Za-z0-9_.:-]{1,128}$/.test(buildId)) { console.error('ERROR: --build-id must be 1-128 characters A-Z a-z 0-9 _ . : -'); process.exit(2); }
+  let embedOrigin = null;
+  if (a['embed-origin'] != null) {
+    try { const u = new URL(String(a['embed-origin'])); if (!/^https?:$/.test(u.protocol)) throw new Error(); embedOrigin = u.origin; }
+    catch (_) { console.error('ERROR: --embed-origin must be an origin like https://console.example.com'); process.exit(2); }
+  }
+  const build = hashBuild(inDir);
+  const eventsPath = reportPath.replace(/\.json$/i, '') + '.events.jsonl';
+  let count = 0, last = '';
+  // Continue an existing log of the same session (the portal restarted the process).
+  if (fs.existsSync(eventsPath)) {
+    for (const line of fs.readFileSync(eventsPath, 'utf8').split('\n').filter(Boolean)) {
+      try { const e = JSON.parse(line); if (e.session === session) { count++; last = e.h; } } catch (_) { /* skip a torn line */ }
+    }
+  }
+  const clip = (v) => { const t = JSON.stringify(v === undefined ? null : v); return t.length > 4096 ? { truncated: t.slice(0, 4000) } : JSON.parse(t); };
+  const append = (list) => {
+    const out = [];
+    for (const e of list.slice(0, 2000)) {
+      if (!e || typeof e !== 'object') continue;
+      const line = { seq: count + 1, session, at: new Date().toISOString(), t: typeof e.t === 'number' ? Math.round(e.t) : null,
+        run: typeof e.run === 'number' ? e.run : null, kind: String(e.kind || '').slice(0, 40), data: clip(e.data) };
+      const body = JSON.stringify(line);
+      line.h = crypto.createHash('sha256').update(last + body).digest('hex');
+      last = line.h; count++;
+      out.push(JSON.stringify(line));
+    }
+    if (out.length) fs.appendFileSync(eventsPath, out.join('\n') + '\n');
+  };
+  append([{ kind: 'session-start', data: { buildId, buildSha256: build.sha256, tool: require('../package.json').version } }]);
+  return {
+    session, buildId, embedOrigin, build, append,
+    allowed: (req) => req.headers['x-h5qa-session'] === session,
+    stamp: (rep, title) => {
+      const receivedAt = new Date().toISOString();
+      append([{ kind: 'report', data: { certification: rep.certification || null } }]);
+      return Object.assign(rep, {
+        schema: 2, tool: 'h5-qa', toolVersion: require('../package.json').version, game: title, session,
+        build: { id: buildId, sha256: build.sha256, files: build.files, bytes: build.bytes }, receivedAt,
+        events: { file: path.basename(eventsPath), count, lastHash: last },
+      });
+    },
+  };
+}
+
 function qa(a) {
   if (!a.in) { usage(); process.exit(2); }
+  let skip = null;
+  if (a.skip != null) {
+    const ids = String(a.skip).split(',').map((x) => x.trim()).filter(Boolean);
+    const bad = ids.filter((x) => !['save', 'rewarded', 'interstitial', 'system', 'scale'].includes(x));
+    if (!ids.length || bad.length) { console.error(`ERROR: --skip takes a comma list of save, rewarded, interstitial, system, scale (startup always runs); got: ${bad.join(',') || '(empty)'}`); process.exit(2); }
+    skip = [...new Set(ids)];
+  }
   const inDir = path.resolve(a.in);
   const out = path.join(os.tmpdir(), 'h5qa-' + require('crypto').createHash('sha1').update(inDir).digest('hex').slice(0, 10));
   const r = stage({ in: inDir, out, config: {}, name: 'qa', version: '0' }, 'qa');
@@ -121,28 +208,72 @@ function qa(a) {
   const buildFiles = fs.existsSync(path.join(r.dir, 'Build'))
     ? fs.readdirSync(path.join(r.dir, 'Build')).map(n => ({ name: n, size: sizeOf(path.join('Build', n)) }))
     : listAll(r.dir, '').filter(n => !/^h5-(bridge|adapter)\.js$/.test(n)).map(n => ({ name: n.split(path.sep).join('/'), size: sizeOf(n) })).sort((x, y) => y.size - x.size).slice(0, 30);
+  // Package total (information only, not ranked): every file of the build as shipped, without the QA adapter files.
+  const packageBytes = listAll(r.dir, '').filter(n => !/^h5-(bridge|adapter)\.js$/.test(n) && !/^[^/\\]+\.zip$/i.test(n)).reduce((sum, n) => sum + sizeOf(n), 0);
   const reportPath = path.resolve(a.report || 'qa-report.json');
   const shotsDir = path.join(path.dirname(reportPath), 'qa-screens');
   let chrome = null;
-  const info = { name: title, gameId: r.gameId, buildDir: inDir, buildFiles, engine: r.engine || 'unity', tool: require('../package.json').version };
+  const info = { name: title, gameId: r.gameId, buildDir: inDir, buildFiles, packageBytes, engine: r.engine || 'unity', tool: require('../package.json').version };
+  const cert = certSession(a, inDir, reportPath);
+  if (skip) info.skip = skip;
+  if (cert) Object.assign(info, { session: cert.session, buildId: cert.buildId, buildSha256: cert.build.sha256, embedOrigin: cert.embedOrigin });
   let tests = null;
   if (a.tests) {
     try { tests = JSON.parse(fs.readFileSync(path.resolve(a.tests), 'utf8')); }
     catch (e) { console.error(`Cannot read --tests ${a.tests}: ${e.message}`); process.exit(2); }
   }
+  let loadState = null;
+  // Certification session: the portal may restart the process for the same session; the measurement continues from its file.
+  const loadStatePath = cert ? reportPath.replace(/\.json$/i, '') + '.loadsize.json' : null;
+  if (loadStatePath) { try { loadState = JSON.parse(fs.readFileSync(loadStatePath, 'utf8')); } catch (_) { /* none yet */ } }
   const api = (req, res, url) => {
     if (url.pathname === '/__qa/tests') {
       if (!tests) { res.writeHead(404); res.end(); return true; }
       res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(tests)); return true;
     }
     if (url.pathname === '/__qa/info') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(info)); return true; }
+    // Initial load size of this QA session (CU-z8q7hc3avt): measured once at the first game load; kept here so that reloading the tool page
+    // does not lose it. One process = one session (a new build on the portal starts a new process), so it starts empty.
+    if (url.pathname === '/__qa/loadsize') {
+      if (cert && req.method === 'POST' && !cert.allowed(req)) { res.writeHead(403); res.end('wrong session'); return true; }
+      if (req.method === 'POST') {
+        readBody(req, 1 << 20, (err, body) => {
+          try { if (err) throw err; const j = JSON.parse(body); loadState = j && j.load && typeof j.load === 'object' ? j.load : null; }
+          catch (e) { res.writeHead(400); res.end(e.message); return; }
+          if (loadStatePath) { try { if (loadState) fs.writeFileSync(loadStatePath, JSON.stringify(loadState)); else fs.rmSync(loadStatePath, { force: true }); } catch (_) { /* best effort */ } }
+          res.writeHead(204); res.end();
+        });
+        return true;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ load: loadState })); return true;
+    }
+    if (url.pathname === '/__qa/events' && req.method === 'POST') {
+      if (!cert) { res.writeHead(404); res.end(); return true; }
+      if (!cert.allowed(req)) { res.writeHead(403); res.end('wrong session'); return true; }
+      readBody(req, 1 << 20, (err, body) => {
+        let list;
+        try { if (err) throw err; list = JSON.parse(body); if (!Array.isArray(list)) throw new Error('array expected'); }
+        catch (e) { res.writeHead(400); res.end(e.message); return; }
+        cert.append(list);
+        res.writeHead(204); res.end();
+      });
+      return true;
+    }
     if (url.pathname === '/__qa/report' && req.method === 'POST') {
-      let body = '';
-      req.on('data', c => { body += c; });
-      req.on('end', () => {
+      if (cert && !cert.allowed(req)) { res.writeHead(403); res.end('wrong session'); return true; }
+      readBody(req, 5 << 20, (err, body) => {
         let rep;
-        try { rep = JSON.parse(body); fs.writeFileSync(reportPath, body); res.writeHead(200); res.end(JSON.stringify({ path: reportPath })); console.log('Report saved: ' + reportPath); }
+        try { if (err) throw err; rep = JSON.parse(body); if (!rep || typeof rep !== 'object' || Array.isArray(rep)) throw new Error('object expected'); }
         catch (e) { res.writeHead(400); res.end('invalid json'); return; }
+        // Certification session: the server stamps what it knows itself (build hash, session, time, event log); the
+        // client's copy of those fields is ignored.
+        if (cert) rep = cert.stamp(rep, title);
+        fs.writeFileSync(reportPath, JSON.stringify(rep, null, 2));
+        // final=1 (Export report, Submit game): also return the stamped report, which the tool hands to the portal page.
+        const out = { path: reportPath, receivedAt: rep.receivedAt || null };
+        if (url.searchParams.get('final') === '1') out.report = rep;
+        res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(out));
+        if (!cert || url.searchParams.get('final') === '1') console.log('Report saved: ' + reportPath);
         if (a.headless && url.searchParams.get('final') === '1') finishHeadless(rep);
       });
       return true;
@@ -162,6 +293,8 @@ function qa(a) {
   const seen = new Set();
   const server = createServer({
     mounts: [{ prefix: '/game/', dir: r.dir }, { prefix: '/', dir: path.join(__dirname, '..', 'qa-tool') }], api,
+    // Only the portal page may frame the tool (and the tool its own game frame).
+    headers: cert && cert.embedOrigin ? { 'Content-Security-Policy': `frame-ancestors 'self' ${cert.embedOrigin}` } : null,
     onRequest: (q) => { if (!a.headless && q.url.startsWith('/game/Build/') && !seen.has(q.url)) { seen.add(q.url); console.log(`  ${q.url.slice(6)}  Content-Encoding: ${q.encoding || 'none'}`); } }
   });
 
@@ -193,7 +326,12 @@ function qa(a) {
       console.log(`H5 QA headless run for "${title}" (${exe})`);
       const q = `auto=1&timeout=${loadSec}` + (tests ? '&tests=1' : '') + (a.only ? '&only=' + encodeURIComponent(a.only) : '');
       chrome = await ch.launch(exe, `http://127.0.0.1:${port}/?${q}`);
-      if (!chrome.cdp) console.log('  (no DevTools connection: screenshots skipped - needs Node 22+)');
+      chrome.onExit((code, tail) => {
+        console.error(`FAIL: Chrome exited early (${code}) before the run finished.` + (tail.length ? '\n  ' + tail.join('\n  ') : ''));
+        if (process.platform === 'linux') console.error('In a container or as root the sandbox needs user namespaces: H5QA_NO_SANDBOX=1 forces --no-sandbox.');
+        server.close(); process.exit(1);
+      });
+      if (!chrome.cdp && chrome.proc.exitCode == null) console.log('  (no DevTools connection: screenshots skipped - needs Node 22+)');
       const limit = loadSec * 2 + 90 + (tests ? (tests.tests || []).length * 150 : 0);
       setTimeout(() => { console.error(`FAIL: headless run did not finish within ${limit}s`); chrome.kill(); process.exit(1); }, limit * 1000).unref();
       return;

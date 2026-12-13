@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using H5PlatformSDK.Core;
 
 namespace H5PlatformSDK
@@ -35,6 +36,16 @@ namespace H5PlatformSDK
         /// </summary>
         public static bool IsAdvancedBannersSupported => _bridge != null && _bridge.IsAdvancedBannersSupported;
         public static bool IsAdBlockDetected => _bridge != null && _bridge.IsAdBlockDetected;
+
+        /// <summary>
+        /// True when the active platform sells in-app products through the SDK. When false, hide the shop completely
+        /// (no greyed buttons, no external links): GetCatalog returns an empty list, Purchase reports Unsupported.
+        /// Valid after OnReady.
+        /// </summary>
+        public static bool IsIapSupported => _bridge != null && _bridge.IsIapSupported;
+
+        /// <summary>True when TrackEvent reaches the platform. TrackEvent is a no-op when false.</summary>
+        public static bool IsAnalyticsSupported => _bridge != null && _bridge.IsAnalyticsSupported;
 
         /// <summary>
         /// Mirrors the most recent OnPauseRequested value - true while the platform has the
@@ -265,6 +276,44 @@ namespace H5PlatformSDK
                 return;
             }
             _bridge.GetLocale(onComplete);
+        }
+
+        /// <summary>Products with the platform's prices. Empty list when unsupported or on error; the callback always runs.</summary>
+        public static void GetCatalog(Action<IReadOnlyList<H5Product>> onComplete)
+        {
+            if (!EnsureBridge()) { onComplete?.Invoke(new List<H5Product>()); return; }
+            _bridge.GetCatalog(onComplete);
+        }
+
+        /// <summary>Purchases bought but not consumed yet. Call at start-up and grant what is missing.</summary>
+        public static void GetPurchases(Action<IReadOnlyList<H5Purchase>> onComplete)
+        {
+            if (!EnsureBridge()) { onComplete?.Invoke(new List<H5Purchase>()); return; }
+            _bridge.GetPurchases(onComplete);
+        }
+
+        /// <summary>Starts a purchase. Only from a player action. The callback always runs, once.</summary>
+        public static void Purchase(string productId, Action<H5PurchaseResult> onComplete)
+        {
+            if (!EnsureBridge()) { onComplete?.Invoke(new H5PurchaseResult { Status = H5PurchaseStatus.Unsupported, Id = productId }); return; }
+            _bridge.Purchase(productId, onComplete);
+        }
+
+        /// <summary>Call after the item was granted and saved, for consumable products only (never for permanent ones).</summary>
+        public static void ConsumePurchase(string productId, Action<bool> onComplete = null)
+        {
+            if (!EnsureBridge()) { onComplete?.Invoke(false); return; }
+            _bridge.ConsumePurchase(productId, onComplete);
+        }
+
+        /// <summary>
+        /// Fire-and-forget analytics event. name: snake_case; parameters: string, number or bool values only.
+        /// Never throws; dropped when unsupported or over the limits. Do not send personal data.
+        /// </summary>
+        public static void TrackEvent(string name, IDictionary<string, object> parameters = null)
+        {
+            if (!EnsureBridge() || string.IsNullOrEmpty(name)) return;
+            _bridge.TrackEvent(name, parameters);
         }
 
         public static string DebugStatusString()

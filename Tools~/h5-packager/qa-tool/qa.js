@@ -11,6 +11,8 @@
   var PROBE = 'qa_probe'; // placement of ads this tool shows by itself (not requested by the game)
   var AUTO = /[?&]auto=1\b/.test(location.search);
   var TESTS = /[?&]tests=1\b/.test(location.search);
+  // Portal embed: `?submitLabel=submit|update` shows the Submit / Update game button (replaces Export report).
+  var SUBMIT = (location.search.match(/[?&]submitLabel=(submit|update)\b/) || [])[1] || null;
 
   // ---------------------------------------------------------------- state
   var info = { name: 'game' };
@@ -24,6 +26,9 @@
   var hiddenWindows = [], muteWindows = []; // {run, start, end}
   var t0 = performance.now();
   var now = function () { return performance.now() - t0; };
+  // Per-game tool state in localStorage; in a portal certification session (`qa --session`) also per session,
+  // because several sessions share one QA host origin.
+  var sk = function () { return (info.session ? info.session + ':' : '') + info.name; };
 
   function newRun() {
     cur = { index: runs.length, start: now(), ready: null, attach: null, progress100: null, gameReady: [], calls: [], ads: [], openAd: null,
@@ -36,7 +41,7 @@
     log: function (kind, data) {
       if (!cur) newRun();
       var e = { t: now(), run: cur.index, kind: kind, data: data };
-      if (kind !== 'audio') { events.push(e); appendLog(e); }
+      if (kind !== 'audio') { events.push(e); appendLog(e); mirror(kind, data, e.t, e.run); }
       digest(e);
       schedule();
     }
@@ -49,6 +54,10 @@
         if (d.type === 'ready' && r.ready == null) r.ready = e.t;
         break;
       case 'attach': r.attach = e.t; break;
+      case 'loadsize': // Measured once per QA session (CU-z8q7hc3avt): the first game load only. Later reloads are cached and would show a different, wrong size.
+        // Only the run that measured may upgrade its own timed-out partial (a late game_ready).
+        if (d && (!LOAD || (LOADRUN === r.index && (LOAD.partial || LOAD.unavailable)))) setLoad(d, r.index);
+        break;
       case 'progress': if (d.p >= 1 && r.progress100 == null) r.progress100 = e.t; break;
       case 'call':
         r.calls.push({ t: e.t, method: d.method, args: d.args, id: d.id });
@@ -91,6 +100,23 @@
   }
   function everAudible() { return runs.some(function (r) { return r.audio.some(function (s) { return s.rms > AUDIBLE; }); }); }
   function allAds() { var a = []; runs.forEach(function (r) { a = a.concat(r.ads); }); return a; }
+  // CU-z8q7hc34c2: in the guided steps an ad counts only when it opened AFTER the step began (the moment its case first became the
+  // one the tester works on). Ads the game fired earlier (a level end during the save step, say) must not pass "Interstitial" or
+  // "Rewarded" the instant the tester says the game has them. Manual mode and the automatic run keep counting every ad.
+  var since = {};                                  // case id -> now() when the case started
+  var AD_CASE = { interstitial: 1, rewarded: 1, rewarded_fail: 1 };
+  var scoped = function () { return !AUTO && document.body.classList.contains('cert'); };
+  function stepAds(id) {
+    if (!scoped()) return allAds();
+    var t = since[id];
+    return t == null ? [] : allAds().filter(function (a) { return a.open >= t; });
+  }
+  function markStart(cases) {
+    var first = cases.filter(function (c) { return !settled(c); })[0];
+    if (!first || !AD_CASE[first.id] || since[first.id] != null) return false;
+    since[first.id] = now();
+    return true;
+  }
   var P = function (d) { return { s: 'pass', d: d || '' }; }, F = function (d) { return { s: 'fail', d: d }; },
     W = function (d) { return { s: 'warn', d: d }; }, N = function (d) { return { s: 'pending', d: d }; };
   var sec = function (ms) { return (ms / 1000).toFixed(1) + 's'; };
@@ -104,6 +130,67 @@
   var isWeb = function () { return !!(info.engine && info.engine !== 'unity'); };
   var api = function (t) { if (!t || !isWeb()) return t; WEB_API.forEach(function (x) { t = String(t).replace(x[0], x[1]); }); return t; };
 
+  // Initial load size (CU-z8q7hc3a3j): bytes fetched from the page load to game_ready, ranked by DECODED size (what the engine
+  // receives; the platform that rejected Sand Drop counted 77.8 MB decoded against 36.4 MB transferred). Level/bundle data the game
+  // fetches after game_ready does not count. Over 30 MB is a warning (yellow finding), never a failure.
+  var LOAD_TIERS = [[5e6, 'excellent', 'EXCELLENT'], [10e6, 'good', 'GOOD'], [30e6, 'acceptable', 'ACCEPTABLE']];
+  var LOAD_HEAVY = 'Initial load size is heavy. Step: Build Startup. The build weighs 30 MB or more on the initial load. Startup may be noticeably slow on mobile networks. Consider a lighter build or lazy loading.';
+  var LOAD_GUIDE = 'https://wiki.hi5games.site/performance-and-optimization';
+  function loadTier(bytes) { for (var i = 0; i < LOAD_TIERS.length; i++) if (bytes < LOAD_TIERS[i][0]) return LOAD_TIERS[i][1]; return 'heavy'; }
+  var mb = function (b) { return (b / 1e6).toFixed(1) + ' MB'; };
+  // The step always ends (CU-z8q7hc3a3m): no game_ready within LOAD_TIMEOUT_MS of the run start -> show what was measured so far (warn,
+  // never blocks Submit); if the numbers cannot be read -> "could not be measured" with the reason. A late game_ready replaces it.
+  var LOAD_TIMEOUT_MS = 60000;
+  // The session's measurement: set once, kept over game reloads, and stored by the QA server (`/__qa/loadsize`) so that reloading the
+  // whole tool page keeps it too. A new QA process (a new build on the portal) starts empty.
+  var LOAD = null, LOADRUN = null;
+  function setLoad(v, run) {
+    LOAD = v; LOADRUN = run;
+    post('/__qa/loadsize', JSON.stringify({ load: v })).catch(function () { /* the page still has it */ });
+  }
+  var LOAD_NOTE = function (ms) { return 'GameReady() not received after ' + Math.round(ms / 1000) + ' s'; };
+  function loadWatch() {
+    var r = cur; if (!r || LOAD) return;
+    if (r.gameReady.length) return loadAfterReady(r); // game_ready came but no snapshot: do not wait for one that cannot arrive
+    var limit = info.loadTimeoutMs || LOAD_TIMEOUT_MS;
+    if (now() - r.start < limit) return;
+    var snap = null, why = '';
+    try {
+      var w = gameWin();
+      if (!w) why = 'the game window is not available';
+      else if (typeof w.H5QA_loadSize !== 'function') why = 'the game page has no QA measuring hook (not loaded, or it is not a QA build)';
+      else {
+        snap = w.H5QA_loadSize(true);
+        if (!snap || typeof snap.decodedBytes !== 'number') { why = 'the browser returned no Resource Timing data for the game page'; snap = null; }
+        else if (!snap.files) { why = 'Resource Timing is empty (cross-origin game page or the buffer was cleared)'; snap = null; }
+      }
+    } catch (e) { why = 'the game page could not be read (' + (e && e.message || e) + ')'; snap = null; }
+    var ms = now() - r.start;
+    setLoad(snap ? Object.assign({}, snap, { partial: true, note: LOAD_NOTE(ms) }) : { unavailable: true, reason: why, note: LOAD_NOTE(ms) }, r.index);
+    schedule();
+  }
+  // game_ready arrived and the adapter's snapshot did not (CU-z8q7hc3a8u, Sandrix on the portal: this tool 2.1.8 served with an adapter
+  // from packager 2.1.7 that has no H5QA_loadSize, so 'waiting for GameReady()' never ended). Ask the game window directly; if the
+  // adapter cannot answer, say so at once.
+  function loadAfterReady(r) {
+    if (now() - r.gameReady[0] < (info.loadGraceMs == null ? 2500 : info.loadGraceMs)) return;
+    var snap = null, why = '';
+    try {
+      var w = gameWin();
+      if (!w) why = 'the game window is not available';
+      else if (typeof w.H5QA_loadSize !== 'function') why = 'this QA tool is newer than the QA adapter packaged into the game (the server runs mixed h5-packager versions: tool ' + (info.tool || '?') + '; re-deploy the packager so tool and runtime match)';
+      else {
+        snap = w.H5QA_loadSize();
+        if (!snap || typeof snap.decodedBytes !== 'number') { why = 'the game page sent no size snapshot at GameReady()'; snap = null; }
+        else if (!snap.files) { why = 'Resource Timing is empty (cross-origin game page or the buffer was cleared)'; snap = null; }
+      }
+    } catch (e) { why = 'the game page could not be read (' + (e && e.message || e) + ')'; snap = null; }
+    setLoad(snap || { unavailable: true, reason: why, note: 'GameReady() was received' }, r.index);
+    schedule();
+  }
+  window.H5QA_loadWatch = loadWatch;
+  window.H5QA_loadTier = loadTier;
+
   var CHECKS = [
     { id: 'sdk_init', g: '1. Build startup', title: 'SDK initializes', run: function (r) {
       return r.ready != null ? P('ready after ' + sec(r.ready - r.start)) : N('waiting for H5.boot()'); } },
@@ -116,12 +203,18 @@
     { id: 'game_ready_after_load', g: '1. Build startup', title: 'GameReady() only after loading finished', run: function (r) {
       if (!r.gameReady.length) return N('');
       return r.progress100 != null && r.gameReady[0] >= r.progress100 ? P('') : F('sent before loading reached 100%'); } },
+    { id: 'initial_load', g: '1. Build startup', title: 'Initial load size', run: function (r) {
+      if (!LOAD) return N('waiting for GameReady()');
+      if (LOAD.unavailable) return W('could not be measured: ' + LOAD.reason + (LOAD.note ? '; ' + LOAD.note : ''));
+      var t = loadTier(LOAD.decodedBytes), d = mb(LOAD.decodedBytes) + ' decoded, ' + mb(LOAD.transferBytes) + ' transferred, ' + LOAD.files + ' files';
+      if (LOAD.partial) return W(d + ' so far; ' + LOAD.note);
+      return t === 'heavy' ? W(d + '; 30 MB or more') : P(d); } },
     { id: 'no_ad_before_ready', g: '4. Interstitial ads', title: 'No interstitial before GameReady()', run: function (r) {
       var inter = r.calls.filter(function (c) { return c.method === 'showInterstitial'; })[0];
       if (inter && (!r.gameReady.length || inter.t < r.gameReady[0])) return F('interstitial requested at ' + sec(inter.t - r.start) + ', before GameReady');
       return r.gameReady.length ? P('') : N(''); } },
     { id: 'interstitial', g: '4. Interstitial ads', title: 'Interstitial ad shows; the game pauses and mutes', confirm: ['Yes, paused and muted', 'No'], expect: 'yes', run: function () {
-      var a = allAds().filter(function (x) { return x.kind === 'interstitial' && !x.nofill && !x.probe; });
+      var a = stepAds('interstitial').filter(function (x) { return x.kind === 'interstitial' && !x.nofill && !x.probe; });
       if (!a.length) return N(AUTO ? 'not requested by the game during the automatic run (needs gameplay)' : 'play until the game shows an interstitial');
       return confirmed('interstitial', a.length, 'yes', 'The tester reported that the game did not pause and mute while the ad was shown', 'The ad was shown. Did the game pause and mute while it played, and carry on afterwards?'); } },
     { id: 'interstitial_nofill', g: '4. Interstitial ads', title: 'Game keeps working when an interstitial fails', manualHint: true, run: function () {
@@ -150,11 +243,11 @@
       return errs.length ? F(errs.length + ' error(s); first: ' + errs[0].text.slice(0, 140)) : (cur && cur.gameReady.length ? P('') : N('')); } },
 
     { id: 'rewarded_fail', g: '3. Rewarded ads', title: 'Ad closed early or failed: no reward', confirm: ['Reward received', 'No reward'], expect: 'no', run: function () {
-      var a = allAds().filter(function (x) { return x.kind === 'rewarded' && !x.probe && (x.nofill || x.completed === false); });
+      var a = stepAds('rewarded_fail').filter(function (x) { return x.kind === 'rewarded' && !x.probe && (x.nofill || x.completed === false); });
       if (!a.length) return N('Ads tab: Rewarded = "Closed early", then trigger a rewarded ad in the game');
       return confirmed('rewarded_fail', a.length, 'no', 'The game gave a reward although the ad was closed early / failed'); } },
     { id: 'rewarded', g: '3. Rewarded ads', title: 'Ad watched to the end: the reward is given', confirm: ['Reward received', 'No reward'], expect: 'yes', run: function () {
-      var a = allAds().filter(function (x) { return x.kind === 'rewarded' && x.completed && !x.probe; });
+      var a = stepAds('rewarded').filter(function (x) { return x.kind === 'rewarded' && x.completed && !x.probe; });
       if (!a.length) return N('Ads tab: Rewarded = "Watched to the end", then trigger a rewarded ad in the game');
       return confirmed('rewarded', a.length, 'yes', 'The ad was completed but the game did not give the reward'); } },
     { id: 'locale', g: '7. Other SDK features (optional)', title: 'Language read via H5SDK.GetLocale', run: function () {
@@ -207,7 +300,7 @@
   var REQUIRED = { save: true }; // answering No to these fails the step
   var FEATURE_Q = { save: 'Does the game save progress?', interstitial: 'Does the game show interstitial ads?', rewarded: 'Does the game offer rewarded ads?' };
   var uses = {};
-  var usesKey = function () { return 'h5qa-uses:' + info.name; };
+  var usesKey = function () { return 'h5qa-uses:' + sk(); };
   function skipped(group, id) {
     var f = FEATURE_OF[group];
     if (f && uses[f] === 'no' && !REQUIRED[f]) return true;
@@ -249,13 +342,14 @@
     return peak > SILENT ? F('audio kept playing (peak RMS ' + peak.toFixed(4) + ')') : P('silent');
   }
 
-  // Tester confirmations for scripted cases: {id: {a: 'yes'|'no'|'ok'|'bad', n: number of matching events}}.
-  // An answer counts only while no newer matching event happened (a new ad needs a new answer).
+  // Tester confirmations for scripted cases: {id: {a: 'yes'|'no'|'ok'|'bad', n: number of matching events when answered}}.
+  // An answer stays until the tester restarts that test (Restart test / Try again). Ads the game shows later, in other
+  // steps, must not ask again (CU-z8q7hc114x: every in-game ad during the scale test re-opened steps 3 and 4).
   var confirms = {}, viewed = {};
-  var confirmKey = function () { return 'h5qa-confirm:' + info.name; };
+  var confirmKey = function () { return 'h5qa-confirm:' + sk(); };
   function confirmed(id, n, expect, failText, q) {
     var c = confirms[id];
-    if (!c || c.n !== n) return { s: 'ask', d: q || 'Did the game give the reward? Answer below.' };
+    if (!c) return { s: 'ask', d: q || 'Did the game give the reward? Answer below.' };
     return c.a === expect ? P('confirmed') : F(failText);
   }
   var LAYOUTS = [['layout_16x9', '16:9 landscape', '1280x720'], ['layout_9x16', '9:16 portrait', '720x1280'], ['layout_1x1', '1:1 square', '800x800']];
@@ -269,6 +363,7 @@
   var ACTIONS = { ad_silent: 'testad', ad_pause: 'testad', ad_resume: 'testad', hidden_silent: 'hide', platform_mute: 'mute', mute_reload: 'mutereload', persist: 'reload', layout_16x9: 'layout:1280x720', layout_9x16: 'layout:720x1280', layout_1x1: 'layout:800x800' };
   var ACT_LABEL = { testad: 'Show an ad', hide: 'Hide the tab', mute: 'Send mute signal', mutereload: 'Mute and reload', layout: 'Show this screen', reload: 'Reload game' };
   function runAction(a) {
+    mirror('action', { a: a });
     if (a === 'reload') loadGame();
     else if (a === 'testad') { var w = gameWin(); if (w && w.H5) w.H5.call('showInterstitial', { placement: PROBE }, 0); }
     else if (a === 'hide') { $('#btn-hide').click(); setTimeout(function () { $('#btn-hide').click(); }, 4000); }
@@ -276,7 +371,7 @@
     else if (a === 'mutereload') { if (!settings.muted) muteToggle(); muteHold = true; loadGame(true); muteHoldRun = cur.index; }
     else if (a.indexOf('layout:') === 0) { var sz = a.slice(7); $('#preset').value = sz; applyPreset(sz); LAYOUTS.forEach(function (l) { if (l[2] === sz) viewed[l[0]] = true; }); }
   }
-  var manualKey = function () { return 'h5qa-manual:' + info.name; };
+  var manualKey = function () { return 'h5qa-manual:' + sk(); };
   var manual = {};
 
   // ---------------------------------------------------------------- render
@@ -292,13 +387,20 @@
   var wiz = { id: null, follow: true, drop: null, applied: null };
   var cant = {}, acked = {}; // cases the tester could not trigger / failed cases the tester moved past
   var MERGED = '1. Build startup';
+  // `qa --skip save,rewarded`: steps the portal already holds from an earlier build of the same round (CU-z8q7hc35bt). Shown as
+  // "Kept", not asked again, do not hold back the Submit button. The report is NOT changed (their status stays what the tool
+  // measured, normally pending): the portal merges the kept results itself.
+  var isKept = function (grp) { var k = (info.skip || []); return CERT_STEPS.some(function (x) { return x[1] === grp && k.indexOf(x[0]) >= 0; }); };
   function buildCases(res) {
     var list = [], groups = [];
     res.forEach(function (x) { if (groups.indexOf(x.group) < 0) groups.push(x.group); });
     groups.sort();
     groups.forEach(function (grp) {
-      if (/^7\./.test(grp)) return; // optional features are informational, not part of the script
-      var f = FEATURE_OF[grp], items = res.filter(function (x) { return x.group === grp && !HIDE[x.id]; });
+      if (/^7\./.test(grp) || isKept(grp)) return; // optional features are informational; kept steps are not part of the script
+      // features are informational, not part of the script
+      var f = FEATURE_OF[grp], // A hidden check that FAILED is shown too: the portal fails the certification on any failed check in the report, so
+      // the tool must not say "all passed" while the report holds one (CU-z8q7hc34c2: 100% in the tool, then 422 on Submit).
+      items = res.filter(function (x) { return x.group === grp && (!HIDE[x.id] || x.status === 'fail'); });
       if (f) {
         var a = uses[f] || '';
         list.push({ id: 'q:' + f, group: grp, kind: 'ask', feature: f, title: FEATURE_Q[f],
@@ -307,10 +409,13 @@
         if (a === 'no') return;
       }
       if (grp === MERGED) {
+        var load = items.filter(function (x) { return x.id === 'initial_load'; })[0];
+        items = items.filter(function (x) { return x.id !== 'initial_load'; });
         var bad = items.filter(function (x) { return x.status === 'fail'; })[0], wait = items.filter(function (x) { return x.status !== 'pass'; })[0];
         var sc = confirms.startup, st = bad ? 'fail' : (sc && sc.a === 'yes') ? 'pass' : wait ? 'pending' : !sc ? 'ask' : 'fail';
         list.push({ id: 'startup', group: grp, kind: 'merge', title: 'Start the game and wait until it is playable', items: items, confirm: ['Yes, the game is ready', 'No'],
           status: st, detail: bad ? bad.title + (bad.detail ? ' - ' + bad.detail : '') : st === 'fail' ? 'The tester reported that the game was not ready when GameReady() was sent.' : wait ? wait.title + (wait.detail ? ' - ' + wait.detail : '') : 'The SDK started and the game reported ready.' });
+        if (load) list.push({ id: 'initial_load', group: grp, kind: 'load', title: 'Initial load size', status: load.status, detail: load.detail });
         return;
       }
       items.forEach(function (x) { x.kind = 'check'; list.push(x); });
@@ -354,6 +459,7 @@
   };
   var needAck = function (c) { return c.kind === 'check' && !c.confirm && !BG[c.id]; };
   var settled = function (c) {
+    if (c.kind === 'load') return (c.status === 'pass' || c.status === 'warn') && !!acked[c.id]; // the tester presses Continue on the panel
     if (BG[c.id] && c.status !== 'fail') return true;
     if (c.status === 'pass' && !needAck(c)) return true;
     return !!acked[c.id] && (c.status === 'pass' || c.status === 'fail');
@@ -374,11 +480,12 @@
   }
   function saveFlags() {
     localStorage.setItem(usesKey(), JSON.stringify(uses)); localStorage.setItem(confirmKey(), JSON.stringify(confirms));
-    localStorage.setItem('h5qa-flags:' + info.name, JSON.stringify({ cant: cant, acked: acked }));
+    localStorage.setItem('h5qa-flags:' + sk(), JSON.stringify({ cant: cant, acked: acked }));
+    localStorage.setItem('h5qa-answers:' + sk(), JSON.stringify(answers));
   }
   function forget(ids) {
     ids.forEach(function (id) {
-      delete cant[id]; delete acked[id]; delete confirms[id];
+      delete cant[id]; delete acked[id]; delete confirms[id]; delete since[id];
       if (id.indexOf('q:') === 0) delete uses[id.slice(2)];
     });
     saveFlags(); wiz.follow = true; wiz.drop = null; renderReq();
@@ -386,8 +493,10 @@
 
   function renderReq() {
     var res = evaluate(), cases = buildCases(res), html = '';
+    if (markStart(cases)) { res = evaluate(); cases = buildCases(res); }
     var done = cases.filter(function (c) { return settled(c) && c.status !== 'fail'; }).length;
     var fails = cases.filter(function (c) { return c.status === 'fail'; });
+    var findings = cases.filter(function (c) { return c.status === 'fail' || c.status === 'warn'; }); // warn = yellow finding, never blocks
     var pct = cases.length ? Math.round(done * 100 / cases.length) : 0;
     var firstOpen = -1;
     cases.forEach(function (c, i) { if (firstOpen < 0 && !settled(c)) firstOpen = i; });
@@ -399,28 +508,35 @@
     if (muteHold && document.body.classList.contains('cert') && (!c || c.id !== 'mute_reload')) { muteHold = false; if (settings.muted) muteToggle(); }
 
     var sum = '<button class="chip" data-drop="progress"><span><b class="num' + (pct === 100 ? ' ok' : '') + '">' + pct + '%</b><i>Progress</i></span><em>▾</em></button>' +
-      '<button class="chip" data-drop="findings"><span><b class="num' + (fails.length ? ' bad' : ' dim') + '">' + fails.length + '</b><i>Findings</i></span><em>▾</em></button>';
+      '<button class="chip" data-drop="findings"><span><b class="num' + (fails.length ? ' bad' : findings.length ? ' warn' : ' dim') + '">' + findings.length + '</b><i>Findings</i></span><em>▾</em></button>';
     if ($('#summary').__sum !== sum) { $('#summary').innerHTML = sum; $('#summary').__sum = sum; }
 
     if (wiz.drop === 'progress') {
       var seen = [];
       cases.forEach(function (x) { if (seen.indexOf(x.group) < 0) seen.push(x.group); });
+      CERT_STEPS.forEach(function (x) { if (isKept(x[1]) && seen.indexOf(x[1]) < 0) seen.push(x[1]); });
+      seen.sort();
       html += '<div class="drop"><div class="drop-list">' + seen.map(function (g, n) {
+        if (isKept(g)) return '<div class="dr st-kept"><span class="gn">' + (parseInt(g, 10) || n + 1) + '.</span><div class="gt">' + esc(plain(g)) + '<div class="gs">Kept from your earlier build</div></div></div>';
         var st = groupState(cases, g), ids = cases.filter(function (x) { return x.group === g; }).map(function (x) { return x.id; });
         return '<div class="dr st-' + st + '" data-go="' + ids[0] + '"><span class="gn">' + (n + 1) + '.</span><div class="gt">' + esc(plain(g)) +
           '<div class="gs">' + ({ pass: 'Passed', fail: 'Findings', run: 'In progress', todo: '' })[st] + '</div></div>' +
           (st !== 'todo' ? '<button class="mini" data-restart="' + ids.join(',') + '">Restart test</button>' : '') + '</div>';
       }).join('') + '</div><div class="dr-foot"><button class="mini" data-restart-all="1">Restart all tests</button><button class="mini" data-drop-close="1">Close</button></div></div>';
     } else if (wiz.drop === 'findings') {
-      html += '<div class="drop"><div class="drop-list">' + (fails.length ? fails.map(function (x) {
+      html += '<div class="drop"><div class="drop-list">' + (findings.length ? findings.map(function (x) {
+        if (x.status === 'warn') return '<div class="dr" data-go="' + x.id + '"><span class="dot warn">WARN</span><div class="gt">' + esc(LOAD_HEAVY) + '<div class="gs">' + esc(x.detail || '') +
+          '</div><a class="mini how" href="' + LOAD_GUIDE + '" target="_blank" rel="noopener">How to Fix</a></div></div>';
         return '<div class="dr" data-go="' + x.id + '"><span class="dot fail">FAIL</span><div class="gt">' + esc(FAILT[x.id] || x.title) + '<div class="gs">' + esc(x.detail || '') + '</div></div></div>';
       }).join('') : '<div class="gs" style="padding:8px 0">No findings.</div>') + '</div><div class="dr-foot"><button class="mini" data-drop-close="1">Close</button></div></div>';
     }
 
     var veil = false;
     if (!c) {
-      html += '<div class="wz"><h2>' + (fails.length ? fails.length + ' finding' + (fails.length > 1 ? 's' : '') + ' to fix' : 'All steps passed') + '</h2>' +
-        '<p class="wz-desc">' + (fails.length ? 'Open Findings above, fix the game, press Reload game, then restart the failed steps from Progress.' : 'Ready to send. Press Export report (top right) and send the report together with the build.') + '</p></div>';
+      html += '<div class="wz"><h2>' + (fails.length ? fails.length + ' finding' + (fails.length > 1 ? 's' : '') + ' to fix' : SUBMIT ? 'Great job!' : 'All steps passed') + '</h2>' +
+        '<p class="wz-desc">' + (fails.length ? 'Open Findings above, fix the game, reload it (button at the bottom left of the game), then restart the failed steps from Progress.'
+          : SUBMIT ? 'You\'ve completed the Certification. Submit your game for review — we\'ll get back to you within 1–2 business days.'
+          : 'Ready to send. Press Export report (top right) and send the report together with the build.') + '</p></div>';
       paint(html, false, cases, idx); return;
     }
 
@@ -428,6 +544,7 @@
     if (c.kind === 'check' && c.status === 'pending' && PROMPT[c.id]) { head = PROMPT[c.id][0]; desc = PROMPT[c.id][1]; }
     if (c.kind === 'ask') desc = ASK_DESC[c.feature] || '';
     if (c.kind === 'check' && c.status === 'ask') { head = (c.detail || c.title).replace(/\s*Answer below\.?$/, ''); desc = ''; }
+    if (c.kind === 'load') { head = 'Initial Load Size'; desc = ''; }
     if (c.kind === 'merge') { head = c.status === 'ask' ? 'Is the game actually ready at this moment?' : 'Start the game and wait until it is playable'; desc = c.status === 'ask' ? 'The SDK reported GameReady(). Look at the game: it must be fully loaded and playable right now.' : ''; }
     if (c.status === 'pass' && c.kind === 'check' && needAck(c)) { head = PASST[c.id] || c.title; desc = c.detail || ''; }
     if (c.status === 'fail') { head = FAILT[c.id] || (c.kind === 'ask' ? 'Progress saving is required.' : c.title); desc = c.detail || ''; veil = true; }
@@ -440,10 +557,12 @@
     if (desc) html += '<p class="wz-desc">' + esc(desc) + '</p>';
     if (c.kind === 'merge') {
       html += '<div class="subs">' + c.items.map(function (x) {
-        return '<div class="req"><span class="dot ' + x.status + '">' + DOT[x.status] + '</span><div><div class="t">' + esc(x.title) + '</div>' + (x.detail ? '<div class="d">' + esc(x.detail) + '</div>' : '') + '</div></div>';
+        return '<div class="req"><span class="dot ' + x.status + '">' + DOT[x.status] + '</span><div><div class="t">' + esc(x.title) + '</div>' + (x.detail && x.status !== 'pass' ? '<div class="d">' + esc(x.detail) + '</div>' : '') + '</div></div>';
       }).join('') + '</div>';
     }
+    if (c.kind === 'load') html += loadPanel(c);
     var ctl = '';
+    if (c.kind === 'load' && c.status !== 'pending') ctl += '<button class="pill" data-ack="' + c.id + '">Continue</button>';
     if (c.kind === 'ask' && c.status !== 'fail') ctl += '<button class="pill" data-qa="' + c.feature + '|yes">Yes</button><button class="pill ghost" data-qa="' + c.feature + '|no">No</button>';
     var act = ACTIONS[c.id];
     if (act && (c.status === 'pending' || (c.status === 'ask' && c.id.indexOf('layout_') === 0))) ctl += '<button class="pill" data-act="' + act + '">' + ACT_LABEL[act.split(':')[0]] + '</button>';
@@ -451,10 +570,37 @@
     if (c.status === 'pending' && c.kind === 'check' && CANT[c.id]) ctl += '<span class="spin"></span><button class="pill ghost" data-cant="' + c.id + '">Can\'t trigger it</button>';
     else if (c.status === 'pending' && c.kind !== 'ask') ctl += '<span class="spin"></span>';
     if (c.status === 'fail') ctl += '<button class="pill" data-ack="' + c.id + '">Continue</button><button class="pill bad" data-retry="' + c.id + '">Try again</button>';
-    if (c.status === 'pass' && c.kind !== 'merge') ctl += '<button class="pill" data-ack="' + c.id + '">Continue</button>';
+    if (c.status === 'pass' && c.kind !== 'merge' && c.kind !== 'load') ctl += '<button class="pill" data-ack="' + c.id + '">Continue</button>';
     if (ctl) html += '<div class="wz-ctl">' + ctl + '</div>';
     html += '</div>';
     paint(html, veil, cases, idx);
+  }
+  // Initial Load Size card (Build startup): scale, measured numbers, guide link. Bytes after game_ready are shown apart.
+  function loadPanel(c) {
+    var L = lastLoad(); if (!L) return '';
+    if (L.unavailable) return '<div class="load"><div class="load-num"><b>Not measured</b></div><div class="load-w">' + esc('Initial load size could not be measured: ' + L.reason + (L.note ? '. ' + L.note : '') + '. This does not block Submit.') +
+      '</div><a class="how" href="' + LOAD_GUIDE + '" target="_blank" rel="noopener">How to optimize the initial load</a></div>';
+    var t = loadTier(L.decodedBytes), h = '<div class="load">';
+    h += '<div class="load-num"><b>' + mb(L.decodedBytes) + '</b><span class="tier t-' + t + '">' + (t === 'heavy' ? 'HEAVY' : t.toUpperCase()) + '</span></div>';
+    h += '<div class="scale">' + LOAD_TIERS.map(function (x) { return '<span class="s-' + x[1] + (t === x[1] ? ' on' : '') + '"><i>' + x[2] + '</i> &lt; ' + (x[0] / 1e6) + ' MB</span>'; }).join('') +
+      '<span class="s-heavy' + (t === 'heavy' ? ' on' : '') + '"><i>HEAVY</i> 30 MB +</span></div>';
+    h += '<div class="load-d">Counted from the page load to GameReady() (' + sec(L.stopMs) + '), after decompression. Transferred: ' + mb(L.transferBytes) + ', ' + L.files + ' files.' +
+      (L.afterReadyBytes > 0 ? ' Loaded after GameReady() (not counted): ' + mb(L.afterReadyBytes) + '.' : '') +
+      (info.packageBytes ? ' Package total (info only): ' + mb(info.packageBytes) + '.' : '') + '</div>';
+    if (L.fallback) h += '<div class="load-d">Some compressed files came without Content-Encoding (decompression fallback), so their real size is larger than shown.</div>';
+    if (L.partial) h += '<div class="load-w">' + esc('Measured so far, not final: ' + L.note + '. Only the files fetched until now are counted. This does not block Submit.') + '</div>';
+    else if (c.status === 'warn') h += '<div class="load-w">' + esc(LOAD_HEAVY) + '</div>';
+    h += '<a class="how" href="' + LOAD_GUIDE + '" target="_blank" rel="noopener">How to optimize the initial load</a>' +
+      ' <button class="pill ghost" data-measure="1" title="Reload the game and measure its first load again">Measure again</button></div>';
+    return h;
+  }
+  // The latest run's snapshot, refreshed with what the game fetched since (live from the game window when it is still the same page).
+  function lastLoad() {
+    var r = cur; if (!LOAD) return null;
+    var w = gameWin(), live = null;
+    // afterReadyBytes follows the page that measured; once the game was reloaded the stored value stays.
+    try { if (r && w && w.H5QA_loadSize && LOADRUN === r.index && runs[runs.length - 1] === r) live = w.H5QA_loadSize(); } catch (e) { /* frame gone */ }
+    return Object.assign({}, LOAD, live && !LOAD.partial ? { afterReadyBytes: live.afterReadyBytes } : {});
   }
   // Repainting every 2 s restarted the spinner and reset the list scroll; only touch the DOM when the content changed.
   function paint(html, veil, cases, idx) {
@@ -472,27 +618,30 @@
     wiz.drop = wiz.drop === d.getAttribute('data-drop') ? null : d.getAttribute('data-drop'); renderReq();
   });
   $('#req-list').addEventListener('click', function (e) {
-    var t = e.target.closest ? e.target.closest('[data-act],[data-confirm],[data-qa],[data-go],[data-cant],[data-ack],[data-retry],[data-restart],[data-restart-all],[data-drop-close]') : null; if (!t || t.disabled) return;
+    var t = e.target.closest ? e.target.closest('[data-measure],[data-act],[data-confirm],[data-qa],[data-go],[data-cant],[data-ack],[data-retry],[data-restart],[data-restart-all],[data-drop-close]') : null; if (!t || t.disabled) return;
     if (t.hasAttribute('data-drop-close')) { wiz.drop = null; return renderReq(); }
-    if (t.hasAttribute('data-restart-all')) { uses = {}; confirms = {}; cant = {}; acked = {}; viewed = {}; saveFlags(); wiz.applied = null; wiz.follow = true; wiz.drop = null; loadGame(); return; }
+    if (t.hasAttribute('data-measure')) { setLoad(null, null); delete acked.initial_load; saveFlags(); wiz.follow = true; loadGame(); return; }
+    if (t.hasAttribute('data-restart-all')) { answer('*', 'restart'); uses = {}; confirms = {}; cant = {}; acked = {}; viewed = {}; since = {}; saveFlags(); wiz.applied = null; wiz.follow = true; wiz.drop = null; loadGame(); return; }
+    if (t.hasAttribute('data-restart')) answer(t.getAttribute('data-restart'), 'restart');
     if (t.hasAttribute('data-restart')) return forget(t.getAttribute('data-restart').split(','));
     if (t.hasAttribute('data-go')) return go(t.getAttribute('data-go'), false);
-    if (t.hasAttribute('data-cant')) { cant[t.getAttribute('data-cant')] = true; saveFlags(); wiz.follow = true; return renderReq(); }
-    if (t.hasAttribute('data-ack')) { acked[t.getAttribute('data-ack')] = true; saveFlags(); wiz.follow = true; return renderReq(); }
-    if (t.hasAttribute('data-retry')) { wiz.applied = null; return forget([t.getAttribute('data-retry')]); }
+    if (t.hasAttribute('data-cant')) { answer(t.getAttribute('data-cant'), 'cant_trigger'); cant[t.getAttribute('data-cant')] = true; saveFlags(); wiz.follow = true; return renderReq(); }
+    if (t.hasAttribute('data-ack')) { answer(t.getAttribute('data-ack'), 'continue_after_fail'); acked[t.getAttribute('data-ack')] = true; saveFlags(); wiz.follow = true; return renderReq(); }
+    if (t.hasAttribute('data-retry')) { answer(t.getAttribute('data-retry'), 'retry'); wiz.applied = null; return forget([t.getAttribute('data-retry')]); }
     if (t.hasAttribute('data-act')) { runAction(t.getAttribute('data-act')); setTimeout(renderReq, 500); return; }
     if (t.hasAttribute('data-qa')) {
-      var q = t.getAttribute('data-qa').split('|'); uses[q[0]] = q[1];
+      var q = t.getAttribute('data-qa').split('|'); uses[q[0]] = q[1]; answer('q:' + q[0], q[1]);
       saveFlags(); wiz.follow = true; return renderReq();
     }
     var cf = t.getAttribute('data-confirm');
     var id = cf.split('|')[0], yes = cf.split('|')[1] === 'yes', n = 1;
     if (id === 'persist') n = cur ? cur.index : 0;
     if (id === 'mute_reload') n = muteHoldRun;
-    if (id === 'interstitial') n = allAds().filter(function (x) { return x.kind === 'interstitial' && !x.nofill && !x.probe; }).length;
-    if (id === 'rewarded') n = allAds().filter(function (x) { return x.kind === 'rewarded' && x.completed && !x.probe; }).length;
-    if (id === 'rewarded_fail') n = allAds().filter(function (x) { return x.kind === 'rewarded' && !x.probe && (x.nofill || x.completed === false); }).length;
+    if (id === 'interstitial') n = stepAds('interstitial').filter(function (x) { return x.kind === 'interstitial' && !x.nofill && !x.probe; }).length;
+    if (id === 'rewarded') n = stepAds('rewarded').filter(function (x) { return x.kind === 'rewarded' && x.completed && !x.probe; }).length;
+    if (id === 'rewarded_fail') n = stepAds('rewarded_fail').filter(function (x) { return x.kind === 'rewarded' && !x.probe && (x.nofill || x.completed === false); }).length;
     confirms[id] = { a: yes ? 'yes' : 'no', n: n };
+    answer(id, yes ? 'yes' : 'no');
     saveFlags(); wiz.follow = true; renderReq();
   });
 
@@ -514,6 +663,7 @@
       case 'result': return 'result #' + d.id + ' ok=' + d.ok + (d.value ? ' value=' + String(d.value).slice(0, 120) : '');
       case 'emit': return (isWeb() ? 'portal → game ' : 'portal → Unity ') + JSON.stringify(d);
       case 'event': return 'event ' + d.type + (d.name ? ' (' + d.name + ')' : '');
+      case 'loadsize': return 'initial load ' + mb(e.data.decodedBytes) + ' decoded, ' + mb(e.data.transferBytes) + ' transferred (' + e.data.files + ' files) at game_ready';
       case 'progress': return 'loading ' + Math.round(d.p * 100) + '%';
       case 'ad': return d.kind + ' ' + d.phase + (d.placement ? ' [' + d.placement + ']' : '') + (d.completed != null ? ' completed=' + d.completed : '') + (d.reason ? ' ' + d.reason : '');
       case 'storage': return d.op + ' "' + d.key + '"' + (d.op === 'load' ? (d.found ? ' found' : ' not found') : '') + ' ' + d.bytes + 'B';
@@ -599,7 +749,6 @@
     renderReq();
   }
   $('#btn-reload').onclick = function () { loadGame(); };
-  $('#btn-update').onclick = function () { loadGame(); };
   function showTool(name) {
     document.querySelectorAll('.tab').forEach(function (x) { x.classList.remove('on'); });
     $('#tab-' + name).classList.add('on');
@@ -685,12 +834,100 @@
     step();
   };
 
+  // ---------------------------------------------------------------- portal certification (`qa --session`)
+  // Six guided steps; a step passes when all its cases passed (a failed case the tester moved past stays failed).
+  var CERT_STEPS = [['startup', '1. Build startup'], ['save', '2. Game saves'], ['rewarded', '3. Rewarded ads'],
+    ['interstitial', '4. Interstitial ads'], ['system', '5. System events'], ['scale', '6. Scale test']];
+  function certification() {
+    var cases = buildCases(evaluate());
+    if (markStart(cases)) cases = buildCases(evaluate());
+    var steps = CERT_STEPS.map(function (x) {
+      var cs = cases.filter(function (c) { return c.group === x[1]; });
+      var st = !cs.length ? 'pending' : cs.some(function (c) { return c.status === 'fail'; }) ? 'fail'
+        : cs.every(function (c) { return settled(c) && c.status !== 'fail'; }) ? 'pass' : 'pending';
+      return { id: x[0], title: plain(x[1]), status: st };
+    });
+    return { complete: steps.every(function (x) { return x.status === 'pass'; }), steps: steps };
+  }
+  // What the panel and the Submit button go by: kept steps count as done. The report keeps the plain `complete` above.
+  function uiComplete(c) { var k = info.skip || []; return c.steps.every(function (x) { return x.status === 'pass' || k.indexOf(x.id) >= 0; }); }
+  // Tester answers, self-reported: who answered is the portal user of the session, when is `at`.
+  var answers = [];
+  function answer(id, value) {
+    var a = { id: id, answer: value, at: new Date().toISOString() };
+    answers.push(a); if (answers.length > 500) answers.splice(0, answers.length - 500);
+    mirror('answer', a);
+    try { localStorage.setItem('h5qa-answers:' + sk(), JSON.stringify(answers)); } catch (e) { /* storage full */ }
+  }
+  function post(url, body) {
+    var h = { 'Content-Type': 'application/json' };
+    if (info.session) h['X-H5QA-Session'] = info.session;
+    return fetch(url, { method: 'POST', headers: h, body: body });
+  }
+  // Event log: every non-audio event, tool action and answer goes to the server (<report>.events.jsonl).
+  var outbox = [];
+  function mirror(kind, data, t, run) {
+    if (!info.session) return;
+    if (kind === 'progress' && data && data.p > 0 && data.p < 1) return; // loading progress: only start and end
+    outbox.push({ t: t == null ? now() : t, run: run == null ? (cur ? cur.index : null) : run, kind: kind, data: data });
+    if (outbox.length > 5000) outbox.splice(0, outbox.length - 5000);
+  }
+  var flushing = false;
+  function flushEvents() {
+    if (!info.session || flushing || !outbox.length) return;
+    var batch = outbox.splice(0, 500); flushing = true;
+    post('/__qa/events', JSON.stringify(batch)).then(function (r) { if (!r.ok && r.status !== 400) throw new Error(r.status); })
+      .catch(function () { outbox = batch.concat(outbox); }).then(function () { flushing = false; });
+  }
+  // postMessage to the portal page: progress only. The portal reads the report from the server, never from here.
+  function notify(type, cert, extra) {
+    if (!info.embedOrigin || window.parent === window) return;
+    var m = { source: 'h5qa', type: type, session: info.session || null, buildId: info.buildId || null, certification: cert };
+    for (var k in extra || {}) m[k] = extra[k];
+    try { window.parent.postMessage(m, info.embedOrigin); } catch (e) { /* origin mismatch */ }
+  }
+  var lastCert = null;
+  function syncCert() {
+    if (!info.session || AUTO) return;
+    var c = certification(), sig = JSON.stringify(c);
+    if (sig === lastCert) return;
+    lastCert = sig;
+    flushEvents();
+    post('/__qa/report', JSON.stringify(report(), null, 2)).then(function (r) { return r.ok ? r.json() : null; }).then(function (res) {
+      if (!res) { lastCert = null; return; }
+      notify(uiComplete(c) ? 'complete' : 'progress', c, { receivedAt: res.receivedAt || null });
+    }).catch(function () { lastCert = null; });
+  }
+  // A new session on a shared QA host: drop other sessions' tool state and this game's saves.
+  function startSession() {
+    if (!info.session) return;
+    var mark = 'h5qa-session:' + info.session;
+    if (localStorage.getItem(mark)) return;
+    var del = [];
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (/^h5qa-(uses|confirm|flags|manual|answers|session):/.test(k) || k.indexOf(savePrefix()) === 0) del.push(k);
+    }
+    del.forEach(function (k) { localStorage.removeItem(k); });
+    localStorage.setItem(mark, new Date().toISOString());
+  }
+
   // ---------------------------------------------------------------- report
+  // Report block `loadSize` (additive, schema stays 2). null until the game sent game_ready.
+  function loadReport() {
+    var L = lastLoad(); if (!L) return null;
+    if (L.unavailable) return null; // could not be measured: same as 'nothing measured' for the portal; the initial_load check (warn) carries the reason
+    if (L.partial) return { stopAt: 'timeout', measured: true, partial: true, note: L.note, stopMs: L.stopMs, transferBytes: L.transferBytes, decodedBytes: L.decodedBytes, files: L.files, tier: loadTier(L.decodedBytes),
+      afterReadyBytes: 0, packageBytes: info.packageBytes || null, decompressionFallback: !!L.fallback, top: L.top || [] };
+    return { stopAt: 'game_ready', stopMs: L.stopMs, transferBytes: L.transferBytes, decodedBytes: L.decodedBytes, files: L.files, tier: loadTier(L.decodedBytes),
+      afterReadyBytes: L.afterReadyBytes || 0, packageBytes: info.packageBytes || null, decompressionFallback: !!L.fallback, top: L.top || [] };
+  }
   function report() {
     return {
       tool: 'h5-qa', toolVersion: info.tool, game: info.name, buildDir: info.buildDir, generatedAt: new Date().toISOString(),
       mode: AUTO ? 'headless' : 'interactive', runs: runs.length, settings: settings, screenshots: shots, tests: testResults,
-      checks: baseline || evaluate(), featuresUsed: uses, confirmations: confirms,
+      loadSize: loadReport(), checks: baseline || evaluate(), featuresUsed: uses, confirmations: confirms,
+      schema: 2, session: info.session || null, buildId: info.buildId || null, certification: AUTO ? null : certification(), answers: answers,
       
       ads: allAds().map(function (a) { return { kind: a.kind, placement: a.placement || null, probe: !!a.probe, nofill: !!a.nofill, completed: a.completed == null ? null : a.completed, seconds: +((a.close - a.open) / 1000).toFixed(1), audioPeak: a.peak == null ? null : +a.peak.toFixed(4) }; }),
       errors: [].concat.apply([], runs.map(function (r) { return r.errors.map(function (e) { return { run: r.index + 1, text: e.text }; }); })),
@@ -699,12 +936,68 @@
   window.H5QA_REPORT = report; // for headless runners
   $('#btn-export').onclick = function () {
     var json = JSON.stringify(report(), null, 2);
-    fetch('/__qa/report', { method: 'POST', body: json }).catch(function () {});
+    post('/__qa/report?final=1', json).catch(function () {});
     var a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
     a.download = 'qa-report-' + info.name.replace(/[^A-Za-z0-9_-]+/g, '_') + '.json';
     a.click();
   };
+
+  // ---------------------------------------------------------------- Submit / Update game (portal embed, `?submitLabel=`)
+  // Enabled when all six steps passed. Sends the remaining events, then the final report (the server stamps it and
+  // returns it), then posts {type:'hi5-qa:submit', sessionId, report} to the portal page. The portal may answer with
+  // {type:'hi5-qa:submit-result', ok, message}.
+  var sub = { state: 'idle', msg: '', timer: null };
+  var SUB_LABEL = { submit: 'Submit game', update: 'Update game' };
+  function flushAll() {
+    if (!info.session) return Promise.resolve();
+    return new Promise(function (done) {
+      var tries = 0;
+      (function loop() {
+        if (!outbox.length && !flushing) return done();
+        if (++tries > 40) return done(); // ~10 s; the report still carries the count of what the server has
+        flushEvents(); setTimeout(loop, 250);
+      })();
+    });
+  }
+  function setSubmit(state, msg) {
+    sub.state = state; sub.msg = msg || '';
+    clearTimeout(sub.timer); sub.timer = null;
+    updateSubmit();
+  }
+  function updateSubmit() {
+    if (!SUBMIT) return;
+    var b = $('#btn-submit'), ok = uiComplete(certification());
+    $('#panel-foot').hidden = false;
+    b.textContent = sub.state === 'sending' ? 'Sending…' : sub.state === 'done' ? (SUBMIT === 'update' ? 'Update sent' : 'Submitted') : SUB_LABEL[SUBMIT];
+    b.disabled = !ok || sub.state === 'sending' || sub.state === 'done';
+    b.title = ok ? '' : 'Available when all six steps passed';
+    var st = $('#submit-state');
+    st.textContent = sub.msg; st.className = 'sub-' + sub.state + (sub.msg ? '' : ' empty');
+  }
+  $('#btn-submit').onclick = function () {
+    if (!SUBMIT || sub.state === 'sending' || !uiComplete(certification())) return;
+    setSubmit('sending', 'Sending your game…');
+    mirror('action', { a: 'submit', label: SUBMIT });
+    var local = report();
+    flushAll().then(function () {
+      return post('/__qa/report?final=1', JSON.stringify(local, null, 2)).then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('report not saved (' + r.status + ')')); });
+    }).then(function (res) {
+      lastCert = JSON.stringify(certification());
+      var target = info.embedOrigin || '*';
+      if (window.parent === window) throw new Error('not embedded in the portal');
+      window.parent.postMessage({ type: 'hi5-qa:submit', sessionId: info.session || null, report: (res && res.report) || local }, target);
+      setSubmit('sending', 'Sent. Waiting for the portal…');
+      sub.timer = setTimeout(function () { setSubmit('idle', 'Sent to the portal.'); }, 20000);
+    }).catch(function (e) { setSubmit('error', 'Could not send: ' + (e && e.message || 'network error') + '. Try again.'); });
+  };
+  window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (!SUBMIT || !d || d.type !== 'hi5-qa:submit-result' || e.source !== window.parent) return;
+    if (info.embedOrigin && e.origin !== info.embedOrigin) return;
+    if (d.ok) setSubmit('done', d.message || 'Submitted for review.');
+    else setSubmit('error', d.message || 'The portal could not take the submission. Try again.');
+  });
 
   // ---------------------------------------------------------------- automatic run (`h5-packager qa --headless`)
   // No gameplay: it checks start-up, saves, pause/mute/hidden reactions (with a probe ad the tool shows itself),
@@ -914,7 +1207,7 @@
 
   function finishAuto() {
     renderReq();
-    return fetch('/__qa/report?final=1', { method: 'POST', body: JSON.stringify(report(), null, 2) }).catch(function () {});
+    return post('/__qa/report?final=1', JSON.stringify(report(), null, 2)).catch(function () {});
   }
 
   // ---------------------------------------------------------------- boot
@@ -925,12 +1218,20 @@
     var total = (info.buildFiles || []).reduce(function (s, f) { return s + f.size; }, 0);
     $('#game-meta').textContent = (info.buildDir || '') + (total ? ' · ' + (total / 1048576).toFixed(1) + ' MB' : '');
     $('#build-files').innerHTML = (info.buildFiles || []).map(function (f) { return esc(f.name) + ' - ' + (f.size / 1048576).toFixed(2) + ' MB'; }).join('<br>');
+    startSession();
+    if (info.session || SUBMIT) $('#btn-export').hidden = true; // portal: Submit game replaces Export report
     uses = JSON.parse(localStorage.getItem(usesKey()) || '{}');
     confirms = JSON.parse(localStorage.getItem(confirmKey()) || '{}');
-    var fl = JSON.parse(localStorage.getItem('h5qa-flags:' + info.name) || '{}'); cant = fl.cant || {}; acked = fl.acked || {};
+    var fl = JSON.parse(localStorage.getItem('h5qa-flags:' + sk()) || '{}'); cant = fl.cant || {}; acked = fl.acked || {};
+    answers = JSON.parse(localStorage.getItem('h5qa-answers:' + sk()) || '[]');
     applyPreset('fit');
-    loadGame();
-    if (AUTO) autoRun();
+    // The session's earlier measurement (the tool page was reloaded) comes first, so the first game load is not measured again.
+    return fetch('/__qa/loadsize').then(function (r) { return r.json(); }).then(function (j) { if (j && j.load && typeof j.load === 'object') { LOAD = j.load; LOADRUN = -1; } }).catch(function () {}).then(function () {
+      loadGame();
+      if (AUTO) autoRun();
+      notify('ready', certification());
+    });
   });
-  setInterval(renderReq, 2000);
+  setInterval(function () { loadWatch(); renderReq(); syncCert(); updateSubmit(); }, 2000);
+  setInterval(flushEvents, 2000);
 })();

@@ -190,6 +190,32 @@ function validateInput(inDir, extra) {
   return errors;
 }
 
+/**
+ * In-app products the game declares: h5-iap.json at the root of the build (Unity: Assets/StreamingAssets/h5-iap.json, which
+ * lands in <build>/StreamingAssets/). { "products": [ { "id": "remove_ads", "type": "permanent"|"consumable", "priceUsd": 0.99 } ] }
+ * Returns { found, file, products, errors }. Price, title and description are set in the platform console under the same id.
+ */
+function readIapManifest(inDir) {
+  const out = { found: false, file: null, products: [], errors: [] };
+  const file = ['h5-iap.json', 'StreamingAssets/h5-iap.json'].find(f => fs.existsSync(path.join(inDir, f)));
+  if (!file) return out;
+  out.found = true; out.file = file;
+  let doc;
+  try { doc = JSON.parse(fs.readFileSync(path.join(inDir, file), 'utf8').replace(/^\uFEFF/, '')); } catch (e) { out.errors.push(`${file} is not valid JSON: ${e.message}`); return out; }
+  const list = doc && Array.isArray(doc.products) ? doc.products : null;
+  if (!list) { out.errors.push(`${file}: expected { "products": [ { "id": "...", "type": "consumable"|"permanent", "priceUsd": 0.99 } ] }.`); return out; }
+  const seen = new Set();
+  list.forEach((p, i) => {
+    const id = p && typeof p.id === 'string' ? p.id.trim() : '';
+    if (!/^[A-Za-z0-9_.-]{1,64}$/.test(id)) { out.errors.push(`${file}: products[${i}].id must be 1-64 characters of letters, digits, _ . -`); return; }
+    if (seen.has(id)) { out.errors.push(`${file}: duplicate product id '${id}'.`); return; }
+    seen.add(id);
+    if (p.type !== undefined && p.type !== 'consumable' && p.type !== 'permanent') out.errors.push(`${file}: product '${id}' type must be 'consumable' or 'permanent'.`);
+    out.products.push({ id, type: p.type, priceUsd: p.priceUsd });
+  });
+  return out;
+}
+
 function packageOne(opts, platform) {
   const result = { platform, ok: false, errors: [], warnings: [] };
   const profilePath = path.join(TOOL_ROOT, 'profiles', platform + '.json');
@@ -230,6 +256,24 @@ function packageOne(opts, platform) {
     }
     fs.writeFileSync(path.join(stage, jf.to), JSON.stringify(obj, null, '\t'));
   }
+
+  // In-app products (h5-iap.json). Only a profile with "iap": true (Playgama) sells; elsewhere the game hides its shop at runtime
+  // (IsIapSupported=false), so declared products are only a warning. A broken file blocks the iap platform, never the others.
+  const iapDecl = readIapManifest(inAbs);
+  if (iapDecl.found && !profile.internal) {
+    if (profile.iap) {
+      if (iapDecl.errors.length) result.errors.push(...iapDecl.errors);
+      else if (iapDecl.products.length) {
+        const cfgFile = path.join(stage, 'playgama-bridge-config.json');
+        const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+        cfg.payments = iapDecl.products.map(p => ({ id: p.id }));
+        fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 4));
+      }
+    } else if (iapDecl.products.length) {
+      result.warnings.push(`${iapDecl.file} declares ${iapDecl.products.length} in-app product(s) but ${profile.name || platform} has no in-app purchases: IsIapSupported is false there; the game must hide its shop and stay fully playable.`);
+    }
+  }
+  if (result.errors.length) return result;
 
   // Config slice: only the selected platform's values are baked in.
   const gameId = deriveGameId(config, platform, inAbs, opts.name);
@@ -301,4 +345,4 @@ function stage(opts, platform) {
   return r;
 }
 
-module.exports = { run, stage, validateInput, detectEngine, deriveGameId, PLATFORMS, ALL_PROFILES };
+module.exports = { run, stage, validateInput, readIapManifest, detectEngine, deriveGameId, PLATFORMS, ALL_PROFILES };

@@ -1,7 +1,9 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Reflection;
+using System.Text;
 using H5PlatformSDK.Core;
 using UnityEngine;
 
@@ -29,7 +31,13 @@ namespace H5PlatformSDK.Bridges.Js
             public bool banner;
             public bool advancedBanner;
             public bool adblock;
+            public bool iap;
+            public bool analytics;
         }
+
+        [Serializable] private class ProductJson { public string id; public string title; public string description; public string priceText; public float priceValue; public string priceCurrency; }
+        [Serializable] private class ItemsJson { public ProductJson[] items; }
+        [Serializable] private class StatusJson { public string status; }
 
         [Serializable] private class Args { public string placement; public string position; public string type; public string name; public string key; public string json; }
 
@@ -38,7 +46,7 @@ namespace H5PlatformSDK.Bridges.Js
         private bool _qa;
 
         private H5Platform _platform = H5Platform.None;
-        private bool _banner, _advancedBanner, _adblock;
+        private bool _banner, _advancedBanner, _adblock, _iap, _analytics;
         private int _nextId = 1;
         private readonly Dictionary<int, Action<Msg>> _pending = new Dictionary<int, Action<Msg>>();
 
@@ -46,6 +54,8 @@ namespace H5PlatformSDK.Bridges.Js
         public override bool IsBannerSupported => _banner;
         public override bool IsAdvancedBannersSupported => _advancedBanner;
         public override bool IsAdBlockDetected => _adblock;
+        public override bool IsIapSupported => _iap;
+        public override bool IsAnalyticsSupported => _analytics;
 
         protected override void Awake()
         {
@@ -79,7 +89,7 @@ namespace H5PlatformSDK.Bridges.Js
             {
                 case "ready":
                     _platform = ParsePlatform(m.platform);
-                    _banner = m.banner; _advancedBanner = m.advancedBanner; _adblock = m.adblock;
+                    _banner = m.banner; _advancedBanner = m.advancedBanner; _adblock = m.adblock; _iap = m.iap; _analytics = m.analytics;
                     // The adapter owns pause/mute signals (ads, portal overlays); the DOM
                     // visibility fallback would only race it.
                     if (m.flag) H5VisibilityBridge.SetSuppressed(true);
@@ -286,6 +296,131 @@ namespace H5PlatformSDK.Bridges.Js
 #else
             base.GetLocale(onComplete);
 #endif
+        }
+
+        // ---- IAP and analytics ----
+        public override void GetCatalog(Action<IReadOnlyList<H5Product>> onComplete)
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            Call("iapCatalog", null, r =>
+            {
+                var list = new List<H5Product>();
+                var items = r.ok ? ParseJson<ItemsJson>(r.value)?.items : null;
+                if (items != null)
+                    foreach (var p in items)
+                        list.Add(new H5Product { Id = p.id, Title = p.title, Description = p.description, PriceText = p.priceText, PriceValue = p.priceValue, PriceCurrency = p.priceCurrency });
+                onComplete?.Invoke(list);
+            });
+#else
+            base.GetCatalog(onComplete);
+#endif
+        }
+
+        public override void GetPurchases(Action<IReadOnlyList<H5Purchase>> onComplete)
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            Call("iapPurchases", null, r =>
+            {
+                var list = new List<H5Purchase>();
+                var items = r.ok ? ParseJson<ItemsJson>(r.value)?.items : null;
+                if (items != null) foreach (var p in items) list.Add(new H5Purchase { Id = p.id });
+                onComplete?.Invoke(list);
+            });
+#else
+            base.GetPurchases(onComplete);
+#endif
+        }
+
+        public override void Purchase(string productId, Action<H5PurchaseResult> onComplete)
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            Call("iapPurchase", new Args { key = productId }, r => onComplete?.Invoke(new H5PurchaseResult { Status = ParseStatus(r), Id = productId }));
+#else
+            base.Purchase(productId, onComplete);
+#endif
+        }
+
+        public override void ConsumePurchase(string productId, Action<bool> onComplete)
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            Call("iapConsume", new Args { key = productId }, r => onComplete?.Invoke(ParseStatus(r) == H5PurchaseStatus.Success));
+#else
+            base.ConsumePurchase(productId, onComplete);
+#endif
+        }
+
+        public override void TrackEvent(string name, IDictionary<string, object> parameters)
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            Call("analytics", new Args { name = name, json = ToJson(parameters) });
+#else
+            base.TrackEvent(name, parameters);
+#endif
+        }
+
+        private static T ParseJson<T>(string json) where T : class
+        {
+            try { return string.IsNullOrEmpty(json) ? null : JsonUtility.FromJson<T>(json); }
+            catch (Exception) { return null; }
+        }
+
+        // ok=false (the adapter threw, or no answer in time) is an error; otherwise the runtime sends {"status":"..."}.
+        private static H5PurchaseStatus ParseStatus(Msg r)
+        {
+            if (!r.ok) return H5PurchaseStatus.Error;
+            switch (ParseJson<StatusJson>(r.value)?.status)
+            {
+                case "success": return H5PurchaseStatus.Success;
+                case "cancelled": return H5PurchaseStatus.Cancelled;
+                case "unsupported": return H5PurchaseStatus.Unsupported;
+                default: return H5PurchaseStatus.Error;
+            }
+        }
+
+        /// <summary>Flat JSON object from string/number/bool values (anything else is skipped). Null when there is nothing to send.</summary>
+        internal static string ToJson(IDictionary<string, object> parameters)
+        {
+            if (parameters == null || parameters.Count == 0) return null;
+            var sb = new StringBuilder("{");
+            bool first = true;
+            foreach (var kv in parameters)
+            {
+                if (string.IsNullOrEmpty(kv.Key)) continue;
+                string v;
+                switch (kv.Value)
+                {
+                    case string s: v = Quote(s); break;
+                    case bool b: v = b ? "true" : "false"; break;
+                    case int _: case long _: case short _: case byte _: case uint _: case ulong _: case ushort _: case sbyte _:
+                        v = Convert.ToString(kv.Value, CultureInfo.InvariantCulture); break;
+                    case float f: if (float.IsNaN(f) || float.IsInfinity(f)) continue; v = f.ToString("R", CultureInfo.InvariantCulture); break;
+                    case double d: if (double.IsNaN(d) || double.IsInfinity(d)) continue; v = d.ToString("R", CultureInfo.InvariantCulture); break;
+                    case decimal m: v = m.ToString(CultureInfo.InvariantCulture); break;
+                    default: continue;
+                }
+                if (!first) sb.Append(',');
+                first = false;
+                sb.Append(Quote(kv.Key)).Append(':').Append(v);
+            }
+            return first ? null : sb.Append('}').ToString();
+        }
+
+        private static string Quote(string s)
+        {
+            var sb = new StringBuilder("\"");
+            foreach (var c in s)
+            {
+                switch (c)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default: if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4")); else sb.Append(c); break;
+                }
+            }
+            return sb.Append('"').ToString();
         }
     }
 }

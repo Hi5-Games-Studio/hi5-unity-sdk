@@ -26,10 +26,10 @@
       <div id="frame-wrap">
         <iframe id="game" src="about:blank" allow="autoplay; fullscreen; gamepad" title="Game"></iframe>
         <div id="veil">Follow the steps in the side panel</div>
-        <div id="dock" class="manual-only">
-          <button id="btn-dockpause" class="ib" title="Pause / resume (platform pause signal)"><svg viewBox="0 0 24 24" class="ic fill"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></button>
-          <button id="btn-mute" class="ib" title="Platform mute: off (the platform asks the game to mute)"><svg viewBox="0 0 24 24" class="ic"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path class="wave" d="M16 9a4 4 0 010 6M18.5 6.5a8 8 0 010 11"/><path class="slash" d="M3 3l18 18"/></svg></button>
-          <button id="btn-hide" class="ib" title="Hide tab (simulates the player leaving the tab: pause + mute)"><svg viewBox="0 0 24 24" class="ic"><path d="M3 3l18 18"/><path d="M10.6 6.1A9.7 9.7 0 0112 6c5 0 8.5 4.5 9.5 6a16 16 0 01-3 3.4M6.3 7.6A16 16 0 002.5 12C3.5 13.5 7 18 12 18a9.7 9.7 0 003.5-.7"/><path d="M9.9 10a3 3 0 004.1 4.1"/></svg></button>
+        <div id="dock">
+          <button id="btn-dockpause" class="ib manual-only" title="Pause / resume (platform pause signal)"><svg viewBox="0 0 24 24" class="ic fill"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></button>
+          <button id="btn-mute" class="ib manual-only" title="Platform mute: off (the platform asks the game to mute)"><svg viewBox="0 0 24 24" class="ic"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path class="wave" d="M16 9a4 4 0 010 6M18.5 6.5a8 8 0 010 11"/><path class="slash" d="M3 3l18 18"/></svg></button>
+          <button id="btn-hide" class="ib manual-only" title="Hide tab (simulates the player leaving the tab: pause + mute)"><svg viewBox="0 0 24 24" class="ic"><path d="M3 3l18 18"/><path d="M10.6 6.1A9.7 9.7 0 0112 6c5 0 8.5 4.5 9.5 6a16 16 0 01-3 3.4M6.3 7.6A16 16 0 002.5 12C3.5 13.5 7 18 12 18a9.7 9.7 0 003.5-.7"/><path d="M9.9 10a3 3 0 004.1 4.1"/></svg></button>
           <button id="btn-reload" class="ib" title="Reload the game (this tool keeps its results)"><svg viewBox="0 0 24 24" class="ic"><path d="M20 12a8 8 0 11-2.3-5.7"/><path d="M20 4v5h-5"/></svg></button>
           <button id="btn-full" class="ib" title="Full screen"><svg viewBox="0 0 24 24" class="ic"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
         </div>
@@ -112,7 +112,7 @@
         <h4>Build</h4>
         <div id="build-files" class="muted"></div>
       </div>
-      <div id="panel-foot"><button id="btn-update" class="primary" title="Reload the game (results are kept)">Reload game</button></div>
+      <div id="panel-foot" hidden><div id="submit-state" class="muted" role="status"></div><button id="btn-submit" class="primary" disabled title="Available when all six steps passed">Submit game</button></div>
     </aside>
   </main>
   <script src="qa.js"></script>

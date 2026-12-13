@@ -25,6 +25,17 @@
   var lastInterstitial = 0;
   var prerollDone = false;
   var booting = null;
+  var lastMute = false;
+  // CU-z8q7hc34c2: a platform that is already muting when the game starts sends `mute` during adapter init, before Unity attached
+  // and long before the game's audio manager subscribed to OnMuteRequested (an event, not a state: a handler added later
+  // never hears it). The game then plays with sound although the platform is muted (flaky: depends on whether the game
+  // subscribes before or after attach). Fix: when the game says it is ready, say again what the platform wants. Repeating the
+  // same state is harmless; a later unmute or an ended ad (lastMute false) cancels it.
+  function reassertMute() {
+    var again = function () { if (lastMute && sink) H5.emit({ type: 'mute', flag: true }); };
+    again();
+    setTimeout(again, 1500); setTimeout(again, 5000);
+  }
   // Shared cooldown (config.general.minInterstitialIntervalSec, 0 = off): skip instead of queueing.
   function interstitial(a, placement) {
     var min = ((H5.config.general || {}).minInterstitialIntervalSec || 0) * 1000, now = Date.now();
@@ -126,6 +137,48 @@
     document.body.appendChild(d);
   }
 
+  // ---------------------------------------------------------------- IAP and analytics (adapter optional)
+  // An adapter opts in with capabilities.iap / capabilities.analytics (boolean or function) and the methods
+  //   iapCatalog() -> Promise<[{id,title,description,priceText,priceValue,priceCurrency}]>
+  //   iapPurchases() -> Promise<[{id}]>
+  //   iapPurchase(id) -> Promise<'success'|'cancelled'|'error'>      (rejection = 'error')
+  //   iapConsume(id) -> Promise<boolean>
+  //   analyticsTrack(name, data)                                   (data already sanitised)
+  // Without them every call answers "unsupported" (empty catalog, no purchases, no-op track): never throws, never hangs.
+  function capOn(v) { try { return !!(typeof v === 'function' ? v() : v); } catch (e) { return false; } }
+  function iapOn(a) { return !!(a && a.iapPurchase && capOn((a.capabilities || {}).iap)); }
+  function analyticsOn(a) { return !!(a && a.analyticsTrack && capOn((a.capabilities || {}).analytics)); }
+  function items(list, pick) {
+    var out = [];
+    for (var i = 0; i < (list || []).length; i++) if (list[i] && list[i].id != null) out.push(pick(list[i]));
+    return JSON.stringify({ items: out });
+  }
+  var str = function (v, n) { return v == null ? '' : String(v).slice(0, n || 256); };
+  // Analytics limits (client side, until measured on a real portal): name <= 64 chars, <= 20 keys, strings <= 256 chars,
+  // <= ANALYTICS_PER_MIN events per minute. Anything else is dropped, with a trace line.
+  var ANALYTICS_PER_MIN = 120, analyticsTimes = [];
+  function cleanEvent(name, json) {
+    name = String(name == null ? '' : name).replace(/^\s+|\s+$/g, '');
+    if (!name) return null;
+    var data = {}, raw = null, n = 0;
+    try { raw = json ? JSON.parse(json) : null; } catch (e) { raw = null; }
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (var k in raw) {
+        var v = raw[k], t = typeof v;
+        if (t === 'string') v = v.slice(0, 256); else if (t === 'number') { if (!isFinite(v)) continue; } else if (t !== 'boolean') continue;
+        if (++n > 20) break;
+        data[String(k).slice(0, 64)] = v;
+      }
+    }
+    return { name: name.slice(0, 64), data: data };
+  }
+  function analyticsAllowed() {
+    var now = Date.now();
+    while (analyticsTimes.length && now - analyticsTimes[0] > 60000) analyticsTimes.shift();
+    if (analyticsTimes.length >= ANALYTICS_PER_MIN) return false;
+    analyticsTimes.push(now); return true;
+  }
+
   var H5 = window.H5 = {
     adapter: null,
     config: window.__H5_CONFIG__ || {},
@@ -155,6 +208,8 @@
     },
 
     emit: function (msg) {
+      // Mute state as the game sees it (Unity: mute / adStart / adEnd all end in RaiseMuteRequested). See reassertMute.
+      if (msg.type === 'mute') lastMute = !!msg.flag; else if (msg.type === 'adStart') lastMute = true; else if (msg.type === 'adEnd') lastMute = false;
       if (msg.type !== 'result' && msg.type !== 'qaCommand' && msg.type !== 'traceRequest') tr('<', 'signal ' + msg.type + (msg.flag != null ? ' ' + msg.flag : ''));
       if (sink) sink(msg); else queue.push(msg);
     },
@@ -192,7 +247,8 @@
         readyMsg = {
           type: 'ready', platform: adapter.id, flag: !!caps.ownsPause,
           banner: !!caps.banner, advancedBanner: !!(caps.advancedBanner && (typeof caps.advancedBanner !== 'function' || caps.advancedBanner())),
-          adblock: false
+          adblock: false,
+          iap: capOn(caps.iap), analytics: capOn(caps.analytics)
         };
         H5.emit(readyMsg);
       };
@@ -227,11 +283,39 @@
         case 'event': return run(function () {
           // Portals that require an ad as soon as the game is ready (capabilities.adOnGameReady: GameMonetize,
           // GameDistribution) get exactly one interstitial on the first game_ready. All other portals forbid it.
+          if (args.type === 'game_ready') reassertMute();
           if (args.type === 'game_ready' && !prerollDone && (a.capabilities || {}).adOnGameReady) {
             prerollDone = true;
             interstitial(a, 'game_ready').catch(function (e) { console.warn('[H5] preroll failed', e); });
           }
           return a.event && a.event(args.type, args.name);
+        });
+        // IAP: values are JSON objects ({items:[...]} / {status}); ok=false (adapter threw) is read as status 'error' by the client.
+        case 'iapCatalog': return run(function () {
+          if (!iapOn(a) || !a.iapCatalog) return items([], String);
+          return Promise.resolve(a.iapCatalog()).then(function (l) {
+            return items(l, function (p) { return { id: str(p.id), title: str(p.title), description: str(p.description), priceText: str(p.priceText), priceValue: Number(p.priceValue) || 0, priceCurrency: str(p.priceCurrency, 8) }; });
+          });
+        });
+        case 'iapPurchases': return run(function () {
+          if (!iapOn(a) || !a.iapPurchases) return items([], String);
+          return Promise.resolve(a.iapPurchases()).then(function (l) { return items(l, function (p) { return { id: str(p.id) }; }); });
+        });
+        case 'iapPurchase': return run(function () {
+          if (!iapOn(a)) return JSON.stringify({ status: 'unsupported' });
+          return Promise.resolve(a.iapPurchase(args.key)).then(function (st) { return JSON.stringify({ status: st === 'success' || st === 'cancelled' ? st : 'error' }); });
+        });
+        case 'iapConsume': return run(function () {
+          if (!iapOn(a) || !a.iapConsume) return JSON.stringify({ status: 'unsupported' });
+          return Promise.resolve(a.iapConsume(args.key)).then(function (ok) { return JSON.stringify({ status: ok ? 'success' : 'error' }); });
+        });
+        case 'analytics': return run(function () {
+          if (!analyticsOn(a)) return '';
+          var ev = cleanEvent(args.name, args.json);
+          if (!ev) { tr('W', 'analytics: empty event name, dropped'); return ''; }
+          if (!analyticsAllowed()) { tr('W', 'analytics: rate limit, dropped ' + ev.name); return ''; }
+          a.analyticsTrack(ev.name, ev.data);
+          return '';
         });
         case 'save': return run(function () { return a.save ? a.save(args.key, args.json).then(function () { return ''; }) : Promise.reject(new Error('no storage')); });
         case 'load': return run(function () { return a.load ? a.load(args.key).then(function (v) { if (v == null) throw new Error('not found'); return v; }) : Promise.reject(new Error('no storage')); });
