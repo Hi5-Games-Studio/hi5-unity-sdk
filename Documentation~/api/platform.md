@@ -1,6 +1,6 @@
 # Platform
 
-Ready state, pause and mute requests, audio and diagnostics. This page is **required**.
+Ready state, device type, pause and mute requests, audio and diagnostics. This page is **required**.
 
 ## Ready state
 
@@ -15,6 +15,27 @@ void Start()
     if (H5SDK.IsReady) OnSdkReady(); else H5SDK.OnReady += OnSdkReady;
 }
 ```
+
+## Device type
+
+Read the kind of device to show or hide touch controls (for example the on-screen joystick must not show on desktop). Valid from the moment `IsReady` is `true`, so read it in or after `OnReady`.
+
+| Member | Description |
+|---|---|
+| `static H5DeviceType DeviceType` | `Desktop`, `Mobile`, `Tablet` or `TV`. |
+| `static bool IsMobile` | `true` for `Mobile` and `Tablet` (a touch-first device). `false` for `Desktop` and `TV`. |
+
+```csharp
+void OnSdkReady()
+{
+    touchHud.SetActive(H5SDK.IsMobile);   // or switch on H5SDK.DeviceType
+}
+```
+
+- **Where the value comes from:** the portal, when its own SDK reports the device type. Otherwise it is worked out from the browser (user agent, touch support, pointer type). If nothing says otherwise the value is `Desktop`.
+- **Unity Editor and before ready:** `Desktop`. To test other values in the Editor, set `editorSimulatedDeviceType` in the SDK config (*H5 Platform SDK > Open*, or `Resources/H5SdkConfig.asset`).
+- **Test a WebGL build in a browser:** add `?h5device=mobile` (or `tablet`, `desktop`, `tv`) to the page URL.
+- The value is read once, when the SDK becomes ready. It does not change if the player rotates the device or resizes the window. Re-package the build to get it (the runtime is added at packaging time).
 
 ## Pause and mute
 

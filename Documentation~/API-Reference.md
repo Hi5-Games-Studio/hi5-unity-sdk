@@ -18,13 +18,13 @@ Your build is accepted only when it does all of these. The QA tool checks each o
 | 4 | Show interstitials at natural breaks and continue the game in the close callback | `H5SDK.ShowInterstitial(placement, onClosed)` | [Interstitial](api/advertisement/interstitial.md) |
 | 5 | Pause the game and mute audio when the platform asks, then restore the exact previous state | `OnPauseRequested`, `OnMuteRequested` | [Platform](api/platform.md#pause-and-mute) |
 | 6 | If the game has rewarded ads, grant the reward only in the success callback | `H5SDK.ShowRewarded(onRewarded, onFailedOrClosed)` | [Rewarded](api/advertisement/rewarded.md) |
-| 7 | Remove or hide every real-money purchase | Games for H5 portals must not contain in-app purchases | |
+| 7 | Remove or hide every real-money purchase | Games for H5 portals must not contain Unity IAP or other store SDKs. Real-money items only through `H5SDK` and only when `IsIapSupported` | [IAP and analytics](api/iap-analytics.md) |
 
 ## Modules
 
 | Module | Description |
 |---|---|
-| [Platform](api/platform.md) | Ready state, pause and mute requests, audio, diagnostics |
+| [Platform](api/platform.md) | Ready state, device type, pause and mute requests, audio, diagnostics |
 | [Storage](api/storage.md) | `SaveData` and `LoadData` |
 | [Advertisement](api/advertisement.md) | Overview of ad calls and rules |
 | [Interstitial](api/advertisement/interstitial.md) | Full-screen ads between game moments (required) |
@@ -32,6 +32,7 @@ Your build is accepted only when it does all of these. The QA tool checks each o
 | [Banner](api/advertisement/banner.md) | Banner ads |
 | [Player](api/player.md) | Player name and language |
 | [Game events](api/game-events.md) | `GameReady`, level and navigation events |
+| [IAP and analytics](api/iap-analytics.md) | `IsIapSupported`, catalog, purchase, consume, `TrackEvent` |
 
 ## Timing cheat-sheet
 

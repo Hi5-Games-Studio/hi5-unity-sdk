@@ -14,6 +14,9 @@ namespace H5PlatformSDK
         public bool verboseLogging = true;
         [Tooltip("How long the Editor/Null bridge waits before simulating ad results and firing OnReady.")]
         public float editorSimulatedAdDelaySeconds = 0.5f;
+        [Tooltip("Editor/Null bridge only: the value H5SDK.DeviceType reports. In a WebGL player the portal or browser decides " +
+                 "(for a browser test add ?h5device=mobile to the page URL).")]
+        public H5DeviceType editorSimulatedDeviceType = H5DeviceType.Desktop;
 
         // Playgama and MiniGame have no settings (Playgama reads its identity from the developer console).
         [Header("Xiaomi")]

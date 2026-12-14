@@ -47,10 +47,12 @@ function resolveSafe(root, urlPath) {
  * mounts: [{ prefix: '/game/', dir }, { prefix: '/', dir }] (longest prefix first).
  * api: optional (req, res) => boolean handled.
  * onRequest: optional ({url, status, encoding}) logger.
+ * headers: optional extra headers for every response (e.g. a frame-ancestors policy).
  */
-function createServer({ mounts, api, onRequest }) {
+function createServer({ mounts, api, onRequest, headers: extra }) {
   mounts = mounts.map(m => ({ prefix: m.prefix, dir: path.resolve(m.dir) })).sort((a, b) => b.prefix.length - a.prefix.length);
   return http.createServer((req, res) => {
+    if (extra) for (const k of Object.keys(extra)) res.setHeader(k, extra[k]);
     const url = new URL(req.url, 'http://x');
     if (api && api(req, res, url)) return;
     const m = mounts.find(x => url.pathname.startsWith(x.prefix) || url.pathname + '/' === x.prefix);

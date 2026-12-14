@@ -14,11 +14,15 @@
 
   var host = null;
   try { if (window.parent !== window && window.parent.H5QA_HOST) host = window.parent.H5QA_HOST; } catch (e) { /* cross-origin parent */ }
-  var DEFAULTS = { interstitial: 'success', rewarded: 'success', adDurationSec: 3, locale: 'en', playerName: 'QA Player', muted: false };
+  var DEFAULTS = { interstitial: 'success', rewarded: 'success', adDurationSec: 3, locale: 'en', playerName: 'QA Player', muted: false,
+    // Fake IAP (opt-in, default off = a portal without IAP): iap 'on', or ?h5qa_iap=on on the page URL. purchase: success | cancel | error.
+    iap: 'off', purchase: 'success', analytics: 'on' };
   function settings() {
     var s = (host && host.settings) || {};
     var out = {};
     for (var k in DEFAULTS) out[k] = s[k] != null ? s[k] : DEFAULTS[k];
+    var q = (location.search.match(/[?&]h5qa_iap=([^&]+)/) || [])[1];
+    if (q) out.iap = q;
     return out;
   }
   function report(kind, data) {
@@ -86,6 +90,54 @@
     report('audio', { rms: level(), contexts: analysers.length, running: analysers.some(function (a) { return a.ctx.state === 'running'; }) });
   }, 200);
 
+  // ---- initial load size (CU-z8q7hc3a3j) -----------------------------------------------------------
+  // What the player waits for: every resource fetched from the page load until the game sends game_ready, from this window's
+  // Resource Timing. Decoded = bytes after Content-Encoding (what the engine receives); transfer = bytes on the wire.
+  // Resource Timing keeps 250 entries by default; a game with many StreamingAssets files would lose some.
+  try { performance.setResourceTimingBufferSize(5000); } catch (e) { /* old browser */ }
+  var loadReady = null; // performance.now() when game_ready was first sent
+  function loadEntries() {
+    var out = [];
+    try {
+      var nav = performance.getEntriesByType('navigation')[0];
+      if (nav) out.push({ name: 'index.html', end: nav.responseEnd, t: nav.transferSize || nav.encodedBodySize || 0, d: nav.decodedBodySize || nav.encodedBodySize || 0, enc: nav.encodedBodySize || 0 });
+      performance.getEntriesByType('resource').forEach(function (x) {
+        if (/^(blob|data):/.test(x.name)) return;
+        var e = x.encodedBodySize || 0;
+        out.push({ name: x.name.replace(/^https?:\/\/[^/]+\//, '').replace(/\?.*$/, '').replace(/^game\//, '').replace(/^(.{40}).{3,}(.{47})$/, function (m, a, b) { return m.length > 90 ? a + '...' + b : m; }), end: x.responseEnd,
+          t: x.transferSize > 0 ? x.transferSize : e, d: x.decodedBodySize || e, enc: e });
+      });
+    } catch (err) { /* no Resource Timing */ }
+    return out;
+  }
+  // from/to: window-clock ms; the sum covers entries that finished in (from, to].
+  function sumLoad(from, to) {
+    var r = { transferBytes: 0, decodedBytes: 0, files: 0, fallback: false, top: [] };
+    var list = loadEntries().filter(function (x) { return x.end > from && (to == null || x.end <= to); });
+    list.forEach(function (x) {
+      r.transferBytes += x.t; r.decodedBytes += x.d; r.files++;
+      // Compressed Unity file that came through without Content-Encoding: the engine's JS fallback inflates it, so its real
+      // decoded size is not visible here and Decoded is understated.
+      if (/\.(br|gz|unityweb)$/.test(x.name) && x.d <= x.enc) r.fallback = true;
+    });
+    list.sort(function (a, b) { return b.d - a.d; });
+    r.top = list.slice(0, 10).map(function (x) { return { name: x.name, transfer: x.t, decoded: x.d }; });
+    return r;
+  }
+  // partial=true (CU-z8q7hc3a3m): the QA tool gives up waiting for game_ready and asks for what was fetched so far.
+  window.H5QA_loadSize = function (partial) {
+    if (loadReady == null) {
+      if (!partial) return null;
+      var sofar = sumLoad(-1, null);
+      sofar.stopMs = Math.round(performance.now()); sofar.afterReadyBytes = 0; sofar.afterReadyTransferBytes = 0; sofar.afterReadyFiles = 0; sofar.partial = true;
+      try { sofar.timingEntries = performance.getEntriesByType('resource').length; } catch (e) { /* no Resource Timing */ }
+      return sofar;
+    }
+    var before = sumLoad(-1, loadReady), after = sumLoad(loadReady, null);
+    before.stopMs = Math.round(loadReady); before.afterReadyBytes = after.decodedBytes; before.afterReadyTransferBytes = after.transferBytes; before.afterReadyFiles = after.files;
+    return before;
+  };
+
   // ---- H5 core hooks ----------------------------------------------------------------------------
   var core = window.H5;
   if (!core) { console.error('[H5 QA] h5-bridge.js must load before the qa adapter'); return; }
@@ -148,11 +200,25 @@
     });
   }
 
+
+  // ---- fake IAP ---------------------------------------------------------------------------------
+  // Products: settings.products ([{id,title,description,consumable,priceText,priceValue,priceCurrency}]), else one permanent and one consumable. Unconsumed purchases are kept in localStorage
+  // (`h5qa:<gameId>:__iap`) so a reload shows what getPurchases must return. Buying an unconsumed product fails (like a real store).
+  var PRODUCTS = [
+    { id: 'remove_ads', title: 'Remove ads', description: 'Permanent', consumable: false, priceText: '$1.99', priceValue: 1.99, priceCurrency: 'USD' },
+    { id: 'coins_100', title: '100 coins', description: 'Consumable', consumable: true, priceText: '$0.99', priceValue: 0.99, priceCurrency: 'USD' }
+  ];
+  function products() { var p = settings().products; return p && p.length ? p : PRODUCTS; }
+  function iapKey() { return 'h5qa:' + window.H5.gameId() + ':__iap'; }
+  function owned() { try { return JSON.parse(localStorage.getItem(iapKey()) || '[]'); } catch (e) { return []; } }
+  function setOwned(l) { localStorage.setItem(iapKey(), JSON.stringify(l)); }
+  function delay() { return new Promise(function (r) { setTimeout(r, 300); }); }
+
   var banner = null;
   var qaPending = {}, qaSeq = 1;
   H5.registerAdapter({
     id: 'qa',
-    capabilities: { banner: true, ownsPause: true },
+    capabilities: { banner: true, ownsPause: true, iap: function () { return settings().iap === 'on'; }, analytics: function () { return settings().analytics !== 'off'; } },
     init: function () {
       report('init', { settings: settings() });
       if (settings().muted) core.emit({ type: 'mute', flag: true });
@@ -172,13 +238,39 @@
       report('banner', { visible: true, position: pos });
     },
     hideBanner: function () { if (banner) { banner.remove(); banner = null; } report('banner', { visible: false }); },
-    event: function (type, name) { report('event', { type: type, name: name || null }); },
+    event: function (type, name) {
+      report('event', { type: type, name: name || null });
+      if (type === 'game_ready' && loadReady == null) { loadReady = performance.now(); report('loadsize', window.H5QA_loadSize()); }
+    },
     save: function (key, json) { localStorage.setItem('h5qa:' + window.H5.gameId() + ':' + key, json); report('storage', { op: 'save', key: key, bytes: (json || '').length }); return Promise.resolve(); },
     load: function (key) {
       var v = localStorage.getItem('h5qa:' + window.H5.gameId() + ':' + key);
       report('storage', { op: 'load', key: key, found: v != null, bytes: v ? v.length : 0 });
       return Promise.resolve(v);
     },
+    iapCatalog: function () { report('iap', { op: 'catalog' }); return delay().then(function () { return products(); }); },
+    iapPurchases: function () { var o = owned(); report('iap', { op: 'purchases', ids: o }); return delay().then(function () { return o.map(function (id) { return { id: id }; }); }); },
+    iapPurchase: function (id) {
+      return delay().then(function () {
+        var mode = settings().purchase, o = owned();
+        var known = products().some(function (p) { return p.id === id; });
+        var st = !known || o.indexOf(id) >= 0 || mode === 'error' ? 'error' : mode === 'cancel' ? 'cancelled' : 'success';
+        if (st === 'success') { o.push(id); setOwned(o); }
+        report('iap', { op: 'purchase', id: id, status: st });
+        return st;
+      });
+    },
+    iapConsume: function (id) {
+      return delay().then(function () {
+        var o = owned(), i = o.indexOf(id);
+        var p = products().filter(function (x) { return x.id === id; })[0];
+        var ok = i >= 0 && !(p && p.consumable === false); // permanent products are never consumed
+        if (ok) { o.splice(i, 1); setOwned(o); }
+        report('iap', { op: 'consume', id: id, ok: ok });
+        return ok;
+      });
+    },
+    analyticsTrack: function (name, data) { report('analytics', { name: name, data: data }); },
     qaResult: function (id, ok, value) {
       var p = qaPending[id];
       report('qa-result', { id: Number(id), ok: ok, value: value });

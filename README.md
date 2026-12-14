@@ -20,7 +20,7 @@
    https://github.com/Hi5-Games-Studio/hi5-unity-sdk.git
    ```
 
-   This installs the latest release. If your installed version falls behind, the SDK warns in the Console and shows an **Update** button in **H5 Platform SDK > Open**. Wait for compilation to finish. The package installs its own dependencies.
+   This installs the latest **stable** release (without a tag you always get the newest stable version, never a release candidate). To pin a version, add its tag, for example `https://github.com/Hi5-Games-Studio/hi5-unity-sdk.git#v2.1.4`. A release candidate is installed the same way, by tag only, for example `https://github.com/Hi5-Games-Studio/hi5-unity-sdk.git#v2.2.0-rc.2`; it is never offered as an update. If your installed version falls behind, the SDK warns in the Console and shows an **Update** button in **H5 Platform SDK > Open**. Wait for compilation to finish. The package installs its own dependencies.
 
 2. Open **H5 Platform SDK > Open**. On **Home**, make every item **OK**: WebGL is the active target, `H5SdkConfig` exists, a scene is enabled, and the `H5Neutral` WebGL template is installed (click **Install**).
 
@@ -73,6 +73,7 @@ The **H5 Platform SDK** window previews every change before it applies it, suppo
 | **Ads** | Interstitial and rewarded ads with a strict callback contract (a close callback always fires, rewards only on a real view), plus banners |
 | **Game lifecycle** | `GameReady`, level started/completed/failed, pause/resume, restart events |
 | **Pause and mute** | Platform pause and mute requests delivered as events for you to apply |
+| **In-app purchases and analytics** (preview) | Shop hides itself where purchases are not available; purchases on Playgama (products declared in `h5-iap.json`); custom analytics events. See [IAP and analytics](Documentation~/api/iap-analytics.md) |
 | **Storage** | Asynchronous `SaveData` / `LoadData` that persists across page reloads |
 | **Player and locale** | Player name and language, with a fallback when the platform has none |
 | **Editor simulation** | Ads and saves are simulated in Play Mode, so you can test without a WebGL build |
