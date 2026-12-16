@@ -54,7 +54,7 @@ mergeInto(LibraryManager.library, {
           if (ctx.state === "running") { audioSuspendedByUs = true; ctx.suspend().catch(function () {}); }
         } else if (audioSuspendedByUs) {
           audioSuspendedByUs = false;
-          if (ctx.state === "suspended") ctx.resume().catch(function () {});
+          if (ctx.state !== "running" && ctx.state !== "closed") ctx.resume().catch(function () {});
         }
       } catch (e) {}
     }
@@ -70,6 +70,16 @@ mergeInto(LibraryManager.library, {
     function reportImmediate() {
       send(document.hidden);
     }
+
+    // CU-z8q7hc423w: iOS Safari parks the context in "interrupted" (phone call, Siren, lock/unlock, tab switch), not only
+    // "suspended". A context this code did not suspend is resumed from a real gesture (touchend/click/keydown): browsers
+    // refuse resume() outside one. Any state except running and closed is resumed; resume() on a running one is a no-op.
+    function resumeOnGesture() {
+      var ctx = audioCtx();
+      if (!ctx || audioSuspendedByUs || document.hidden) return;
+      if (ctx.state !== "running" && ctx.state !== "closed") { try { ctx.resume().catch(function () {}); } catch (e) {} }
+    }
+    ["touchend", "click", "keydown"].forEach(function (n) { document.addEventListener(n, resumeOnGesture, true); });
 
     document.addEventListener("visibilitychange", reportImmediate);
     window.addEventListener("pagehide", reportImmediate);

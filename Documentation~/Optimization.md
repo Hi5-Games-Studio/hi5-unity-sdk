@@ -12,6 +12,9 @@ The window `H5 Platform SDK > Open` guides you through it. Every change is previ
 | **Shaders** | Shows the shaders of the last build and Graphics Settings > *Always Included Shaders*. Entries no material uses can be removed (unselected by default; UI, sprite, TextMeshPro and URP shaders are protected). |
 | **Fonts** | Lists font files and TextMeshPro font assets with advice (subset very large CJK/Unicode fonts, trim atlases). Only automatic change: *Clear Dynamic Data On Build* for dynamic TMP fonts. |
 
+## How the size is judged
+The QA tool (step *Build startup*) measures the **initial load**: every file the page downloads until the game calls `GameReady()`, counted after decompression (Brotli/gzip undone). That is what the player waits for, and a zip or `Build/` size alone can hide it: a 45 MB zip of a Brotli build can still be 78 MB decoded at startup. Under 5 MB is excellent, under 10 MB good, under 30 MB acceptable; 30 MB or more is flagged. Call `GameReady()` only when the game is playable, and load later levels and bundles after it. Guide: https://wiki.hi5games.site/performance-and-optimization
+
 ## Two kinds of build
 - **Analysis build** (step 1, *Build & Analyze*, about 1-3 min): one fixed configuration chosen to finish fast. Its size is meaningless; the report of assets by type and the largest assets is what counts. Your settings are restored afterwards. Never send this build.
 - **Release build** (last step, *Build for Release*, about 5-15 min): uses your Build Settings. This is the build you send.

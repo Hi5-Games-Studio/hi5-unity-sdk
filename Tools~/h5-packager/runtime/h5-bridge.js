@@ -25,6 +25,19 @@
   var lastInterstitial = 0;
   var prerollDone = false;
   var booting = null;
+  var bootDone = false;      // CU-z8q7hc423w: adapter.init finished (ok or not); Unity may start before that
+  var lastProgress = -1;     // loader progress reported before bootDone, replayed to the adapter once it is ready
+  var lastMute = false;
+  // CU-z8q7hc34c2: a platform that is already muting when the game starts sends `mute` during adapter init, before Unity attached
+  // and long before the game's audio manager subscribed to OnMuteRequested (an event, not a state: a handler added later
+  // never hears it). The game then plays with sound although the platform is muted (flaky: depends on whether the game
+  // subscribes before or after attach). Fix: when the game says it is ready, say again what the platform wants. Repeating the
+  // same state is harmless; a later unmute or an ended ad (lastMute false) cancels it.
+  function reassertMute() {
+    var again = function () { if (lastMute && sink) H5.emit({ type: 'mute', flag: true }); };
+    again();
+    setTimeout(again, 1500); setTimeout(again, 5000);
+  }
   // Shared cooldown (config.general.minInterstitialIntervalSec, 0 = off): skip instead of queueing.
   function interstitial(a, placement) {
     var min = ((H5.config.general || {}).minInterstitialIntervalSec || 0) * 1000, now = Date.now();
@@ -126,6 +139,80 @@
     document.body.appendChild(d);
   }
 
+  // ---------------------------------------------------------------- Device type
+  // 'desktop' | 'mobile' | 'tablet' | 'tv' (same words as the Playgama Bridge). Order: ?h5device= (browser tests), the adapter's own
+  // deviceType() (Playgama: bridge.device.type), then the browser. Never throws; unknown = 'desktop'.
+  var DEVICES = { desktop: 1, mobile: 1, tablet: 1, tv: 1 };
+  function detectDevice() {
+    try {
+      var ua = ((navigator && navigator.userAgent) || '').toLowerCase();
+      var mm = function (q) { return !!(window.matchMedia && window.matchMedia(q).matches); };
+      var touchPoints = (navigator && navigator.maxTouchPoints) || 0;
+      if (/smart-?tv|hbbtv|tizen|web0s|webos|appletv|googletv|android tv|crkey|\baft[a-z]{1,4}\b|bravia|vidaa/.test(ua)) return 'tv';
+      // iPadOS 13+ reports a Mac user agent; a real Mac has no touch points.
+      if (/ipad|tablet|kindle|silk|playbook/.test(ua) || (/macintosh/.test(ua) && touchPoints > 1) || (/android/.test(ua) && !/mobile/.test(ua))) return 'tablet';
+      if (/iphone|ipod|android|windows phone|iemobile|blackberry|opera mini|mobile/.test(ua)) return 'mobile';
+      // Desktop-looking user agent ("request desktop site") on a touch-only device: primary pointer coarse and no hover.
+      if (touchPoints > 0 && mm('(pointer: coarse)') && mm('(hover: none)')) {
+        var s = Math.min((window.screen && window.screen.width) || 0, (window.screen && window.screen.height) || 0);
+        return s >= 600 ? 'tablet' : 'mobile';
+      }
+    } catch (e) {}
+    return 'desktop';
+  }
+  function resolveDevice(adapter) {
+    var qs = ((window.location && window.location.search || '').match(/[?&]h5device=([^&]+)/) || [])[1];
+    qs = qs && qs.toLowerCase();
+    if (qs && DEVICES[qs] === 1) return qs;
+    try {
+      var d = adapter && adapter.deviceType ? String(adapter.deviceType() || '').toLowerCase() : '';
+      if (DEVICES[d] === 1) return d;
+    } catch (e) {}
+    return detectDevice();
+  }
+
+  // ---------------------------------------------------------------- IAP and analytics (adapter optional)
+  // An adapter opts in with capabilities.iap / capabilities.analytics (boolean or function) and the methods
+  //   iapCatalog() -> Promise<[{id,title,description,priceText,priceValue,priceCurrency}]>
+  //   iapPurchases() -> Promise<[{id}]>
+  //   iapPurchase(id) -> Promise<'success'|'cancelled'|'error'>      (rejection = 'error')
+  //   iapConsume(id) -> Promise<boolean>
+  //   analyticsTrack(name, data)                                   (data already sanitised)
+  // Without them every call answers "unsupported" (empty catalog, no purchases, no-op track): never throws, never hangs.
+  function capOn(v) { try { return !!(typeof v === 'function' ? v() : v); } catch (e) { return false; } }
+  function iapOn(a) { return !!(a && a.iapPurchase && capOn((a.capabilities || {}).iap)); }
+  function analyticsOn(a) { return !!(a && a.analyticsTrack && capOn((a.capabilities || {}).analytics)); }
+  function items(list, pick) {
+    var out = [];
+    for (var i = 0; i < (list || []).length; i++) if (list[i] && list[i].id != null) out.push(pick(list[i]));
+    return JSON.stringify({ items: out });
+  }
+  var str = function (v, n) { return v == null ? '' : String(v).slice(0, n || 256); };
+  // Analytics limits (client side, until measured on a real portal): name <= 64 chars, <= 20 keys, strings <= 256 chars,
+  // <= ANALYTICS_PER_MIN events per minute. Anything else is dropped, with a trace line.
+  var ANALYTICS_PER_MIN = 120, analyticsTimes = [];
+  function cleanEvent(name, json) {
+    name = String(name == null ? '' : name).replace(/^\s+|\s+$/g, '');
+    if (!name) return null;
+    var data = {}, raw = null, n = 0;
+    try { raw = json ? JSON.parse(json) : null; } catch (e) { raw = null; }
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (var k in raw) {
+        var v = raw[k], t = typeof v;
+        if (t === 'string') v = v.slice(0, 256); else if (t === 'number') { if (!isFinite(v)) continue; } else if (t !== 'boolean') continue;
+        if (++n > 20) break;
+        data[String(k).slice(0, 64)] = v;
+      }
+    }
+    return { name: name.slice(0, 64), data: data };
+  }
+  function analyticsAllowed() {
+    var now = Date.now();
+    while (analyticsTimes.length && now - analyticsTimes[0] > 60000) analyticsTimes.shift();
+    if (analyticsTimes.length >= ANALYTICS_PER_MIN) return false;
+    analyticsTimes.push(now); return true;
+  }
+
   var H5 = window.H5 = {
     adapter: null,
     config: window.__H5_CONFIG__ || {},
@@ -155,6 +242,8 @@
     },
 
     emit: function (msg) {
+      // Mute state as the game sees it (Unity: mute / adStart / adEnd all end in RaiseMuteRequested). See reassertMute.
+      if (msg.type === 'mute') lastMute = !!msg.flag; else if (msg.type === 'adStart') lastMute = true; else if (msg.type === 'adEnd') lastMute = false;
       if (msg.type !== 'result' && msg.type !== 'qaCommand' && msg.type !== 'traceRequest') tr('<', 'signal ' + msg.type + (msg.flag != null ? ' ' + msg.flag : ''));
       if (sink) sink(msg); else queue.push(msg);
     },
@@ -187,14 +276,18 @@
       adapter = adapter || adapters.none;
       H5.adapter = adapter;
       var done = function (ok) {
+        bootDone = true;
         if (!ok) console.warn('[H5] adapter init failed, continuing without portal features:', adapter.id);
         var caps = adapter.capabilities || {};
         readyMsg = {
           type: 'ready', platform: adapter.id, flag: !!caps.ownsPause,
           banner: !!caps.banner, advancedBanner: !!(caps.advancedBanner && (typeof caps.advancedBanner !== 'function' || caps.advancedBanner())),
-          adblock: false
+          adblock: false,
+          iap: capOn(caps.iap), analytics: capOn(caps.analytics),
+          device: resolveDevice(adapter)
         };
         H5.emit(readyMsg);
+        if (lastProgress >= 0) H5.progress(lastProgress);
       };
       var p;
       try { p = Promise.resolve(adapter.init ? adapter.init(cfg[adapter.id] || {}, H5) : true); } catch (e) { p = Promise.reject(e); }
@@ -202,10 +295,31 @@
       return booting;
     },
 
-    progress: function (p) { try { if (H5.adapter && H5.adapter.progress) H5.adapter.progress(p); } catch (e) {} },
+    // CU-z8q7hc423w: what a page awaits before starting the engine. Normally already resolved, so the engine downloads
+    // in parallel with the portal SDK (call H5.boot() first, then this). An adapter that must finish init before the
+    // engine touches the page (capabilities.serialBoot, e.g. Playgama: the bridge clears Unity's IndexedDB cache) gets the
+    // old behaviour: the boot promise. Pages written before this existed await H5.boot() itself and stay serial.
+    engineGate: function () {
+      var a = H5.adapter || adapters.none;
+      return ((a.capabilities || {}).serialBoot && booting) ? booting : Promise.resolve();
+    },
+
+    // Before the adapter is initialised the value is kept and replayed from boot's done(): a portal that wants the loading
+    // progress (MiniGame setLoadingProgress, Playgama) still gets the latest value.
+    progress: function (p) {
+      lastProgress = p;
+      if (booting && !bootDone) return;
+      try { if (H5.adapter && H5.adapter.progress) H5.adapter.progress(p); } catch (e) {}
+    },
 
     // Unity -> adapter. Results are sent back as {type:'result', id, ok, value}.
     call: function (method, args, id) {
+      // CU-z8q7hc423w: the engine may run before the portal SDK is initialised (parallel boot). A game call made in that
+      // window waits for adapter.init and then runs, in order; the diagnostic calls below never wait.
+      if (booting && !bootDone && method !== 'trace' && method !== 'traceReport' && method !== 'qaResult' && method !== 'qaState') {
+        booting.then(function () { H5.call(method, args, id); });
+        return;
+      }
       var a = H5.adapter || adapters.none;
       if (method !== 'trace' && method !== 'qaResult' && method !== 'qaState')
         tr('>', method + (args.placement ? ' ' + args.placement : '') + (args.type ? ' ' + args.type : '') + (args.key ? ' ' + args.key : '') + (args.json ? ' (' + args.json.length + ' bytes)' : ''));
@@ -227,11 +341,39 @@
         case 'event': return run(function () {
           // Portals that require an ad as soon as the game is ready (capabilities.adOnGameReady: GameMonetize,
           // GameDistribution) get exactly one interstitial on the first game_ready. All other portals forbid it.
+          if (args.type === 'game_ready') reassertMute();
           if (args.type === 'game_ready' && !prerollDone && (a.capabilities || {}).adOnGameReady) {
             prerollDone = true;
             interstitial(a, 'game_ready').catch(function (e) { console.warn('[H5] preroll failed', e); });
           }
           return a.event && a.event(args.type, args.name);
+        });
+        // IAP: values are JSON objects ({items:[...]} / {status}); ok=false (adapter threw) is read as status 'error' by the client.
+        case 'iapCatalog': return run(function () {
+          if (!iapOn(a) || !a.iapCatalog) return items([], String);
+          return Promise.resolve(a.iapCatalog()).then(function (l) {
+            return items(l, function (p) { return { id: str(p.id), title: str(p.title), description: str(p.description), priceText: str(p.priceText), priceValue: Number(p.priceValue) || 0, priceCurrency: str(p.priceCurrency, 8) }; });
+          });
+        });
+        case 'iapPurchases': return run(function () {
+          if (!iapOn(a) || !a.iapPurchases) return items([], String);
+          return Promise.resolve(a.iapPurchases()).then(function (l) { return items(l, function (p) { return { id: str(p.id) }; }); });
+        });
+        case 'iapPurchase': return run(function () {
+          if (!iapOn(a)) return JSON.stringify({ status: 'unsupported' });
+          return Promise.resolve(a.iapPurchase(args.key)).then(function (st) { return JSON.stringify({ status: st === 'success' || st === 'cancelled' ? st : 'error' }); });
+        });
+        case 'iapConsume': return run(function () {
+          if (!iapOn(a) || !a.iapConsume) return JSON.stringify({ status: 'unsupported' });
+          return Promise.resolve(a.iapConsume(args.key)).then(function (ok) { return JSON.stringify({ status: ok ? 'success' : 'error' }); });
+        });
+        case 'analytics': return run(function () {
+          if (!analyticsOn(a)) return '';
+          var ev = cleanEvent(args.name, args.json);
+          if (!ev) { tr('W', 'analytics: empty event name, dropped'); return ''; }
+          if (!analyticsAllowed()) { tr('W', 'analytics: rate limit, dropped ' + ev.name); return ''; }
+          a.analyticsTrack(ev.name, ev.data);
+          return '';
         });
         case 'save': return run(function () { return a.save ? a.save(args.key, args.json).then(function () { return ''; }) : Promise.reject(new Error('no storage')); });
         case 'load': return run(function () { return a.load ? a.load(args.key).then(function (v) { if (v == null) throw new Error('not found'); return v; }) : Promise.reject(new Error('no storage')); });
@@ -248,6 +390,36 @@
   };
 
   H5.traceReport = openReport;   // also from the browser console: H5.traceReport()
+
+  // Landscape guard (CU-z8q7hc3gp6, from 1.8 Xiaomi template): only when general.orientation === 'landscape'.
+  // screen.orientation.lock is best-effort (missing/throws on low-end WebViews); portrait is detected from innerWidth/innerHeight
+  // and a blocking "rotate" overlay hides the game. Games without the flag are untouched.
+  (function () {
+    var g = (H5.config || {}).general || {};
+    if (g.orientation !== 'landscape') return;
+    function start() {
+      var ov = document.getElementById('h5-rotate-overlay');
+      if (!ov) {
+        ov = document.createElement('div');
+        ov.id = 'h5-rotate-overlay';
+        ov.style.cssText = 'display:none;position:fixed;top:0;left:0;width:100%;height:100%;z-index:2147483647;background:#231F20;color:#fff;font-family:sans-serif;flex-direction:column;align-items:center;justify-content:center;text-align:center';
+        ov.innerHTML = '<div id="h5-rotate-icon" style="font-size:64px;margin-bottom:16px">&#x21bb;</div><div style="font-size:18px;max-width:280px">Please rotate your device to landscape mode to play</div>';
+        document.body.appendChild(ov);
+      }
+      function update() {
+        var portrait = window.innerHeight > window.innerWidth;
+        ov.style.display = portrait ? 'flex' : 'none';
+        var c = document.getElementById('unity-container') || document.querySelector('canvas');
+        if (c) c.style.visibility = portrait ? 'hidden' : '';
+      }
+      function lock() { try { if (screen.orientation && screen.orientation.lock) { var r = screen.orientation.lock('landscape'); if (r && r.catch) r.catch(function () {}); } } catch (e) {} }
+      update(); lock();
+      window.addEventListener('resize', update);
+      window.addEventListener('orientationchange', function () { lock(); update(); });
+      H5.landscapeGuard = update;
+    }
+    if (document.body) start(); else document.addEventListener('DOMContentLoaded', start);
+  })();
 
   // Fallback: no portal features, localStorage persistence.
   H5.registerAdapter({

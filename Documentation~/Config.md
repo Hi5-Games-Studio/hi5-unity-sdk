@@ -8,6 +8,7 @@ The settings live in `Assets/Resources/H5SdkConfig.asset`. The SDK creates the f
 |---|---|---|
 | `verboseLogging` | `true` | Prints `[H5SDK]` logs to the Console and the browser console. Turn it off for the final release build. |
 | `editorSimulatedAdDelaySeconds` | `0.5` | How long the Editor simulation waits before it fires `OnReady` and resolves an ad. Editor only. |
+| `editorSimulatedDeviceType` | `Desktop` | What `H5SDK.DeviceType` reports in the Editor (`Desktop`, `Mobile`, `Tablet`, `TV`). Editor only; in a WebGL build the portal or browser decides (add `?h5device=mobile` to the page URL for a test). |
 | `minInterstitialIntervalSeconds` | `0` | Minimum seconds between two interstitials. A call inside the window is skipped and the game continues (the close callback still fires). `0` turns the limit off. |
 
 The asset has other fields for individual portals. Leave them empty. We fill them in when we package your build.

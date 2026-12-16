@@ -23,24 +23,47 @@ function findChrome(explicit) {
   return list.find(p => p && fs.existsSync(p)) || null;
 }
 
+// Linux: no sandbox when running as root, inside a container, or when H5QA_NO_SANDBOX=1.
+function needsNoSandbox() {
+  if (process.env.H5QA_NO_SANDBOX === '1') return true;
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return true;
+  return ['/.dockerenv', '/run/.containerenv'].some(f => fs.existsSync(f));
+}
+
 async function launch(chromePath, url) {
   const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'h5qa-chrome-'));
   const args = ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${userDir}`, '--no-first-run', '--no-default-browser-check',
     '--autoplay-policy=no-user-gesture-required', '--mute-audio', '--window-size=1920,1500', '--hide-scrollbars'];
   // Linux CI machines usually have no GPU; SwiftShader keeps WebGL working there.
-  if (process.platform === 'linux') args.push('--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist');
+  if (process.platform === 'linux') {
+    args.push('--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist');
+    // Docker gives /dev/shm 64 MB: Chrome crashes on a large WebGL page without this.
+    args.push('--disable-dev-shm-usage');
+    // Chrome's sandbox needs user namespaces, which containers and root usually do not allow: Chrome exits at once.
+    if (needsNoSandbox()) args.push('--no-sandbox');
+  }
   args.push(url);
-  const proc = spawn(chromePath, args, { stdio: 'ignore' });
-  const kill = () => { try { proc.kill(); } catch (_) {} try { fs.rmSync(userDir, { recursive: true, force: true }); } catch (_) {} };
+  const proc = spawn(chromePath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  // Keep the last lines of Chrome's stderr to explain an early exit.
+  let errTail = [];
+  proc.stderr.on('data', (d) => { errTail = errTail.concat(String(d).split('\n').filter(Boolean)).slice(-8); });
+  let killed = false, exited = null, exitCb = null;
+  const settle = (why) => { if (killed || exited != null) return; exited = why; if (exitCb) exitCb(exited, errTail); };
+  proc.on('exit', (code, signal) => settle(code == null ? signal : code));
+  proc.on('error', (e) => settle(e.message));
+  const kill = () => { killed = true; try { proc.kill(); } catch (_) {} try { fs.rmSync(userDir, { recursive: true, force: true }); } catch (_) {} };
+  // onExit(cb): cb(code, stderrTail) when Chrome exits on its own (crash, missing sandbox), not after kill().
+  // Called at once if Chrome already exited during launch.
+  const onExit = (cb) => { exitCb = cb; if (exited != null && !killed) setTimeout(() => cb(exited, errTail), 0); };
 
   // Chrome writes the chosen port to DevToolsActivePort.
   let port = null;
-  for (let i = 0; i < 100 && !port; i++) {
+  for (let i = 0; i < 100 && !port && exited == null; i++) {
     await new Promise(r => setTimeout(r, 100));
     try { port = Number(fs.readFileSync(path.join(userDir, 'DevToolsActivePort'), 'utf8').split('\n')[0]); } catch (_) { /* not yet */ }
   }
   let cdp = null;
-  if (port && typeof WebSocket !== 'undefined') {
+  if (port && exited == null && typeof WebSocket !== 'undefined') {
     try {
       let page = null;
       for (let i = 0; i < 50 && !page; i++) {
@@ -51,7 +74,7 @@ async function launch(chromePath, url) {
       if (page) cdp = await connect(page.webSocketDebuggerUrl);
     } catch (_) { cdp = null; }
   }
-  return { proc, kill, cdp };
+  return { proc, kill, cdp, onExit };
 }
 
 function connect(wsUrl) {
