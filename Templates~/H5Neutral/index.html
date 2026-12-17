@@ -47,10 +47,13 @@
         productName: {{{ JSON.stringify(PRODUCT_NAME) }}},
         productVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}}
       };
-      // H5.boot() (h5-bridge.js, injected by the Packager) initialises the target portal's SDK
-      // first; on a raw neutral build window.H5 is absent and Unity just starts.
+      // H5.boot() (h5-bridge.js, injected by the Packager) starts the target portal's SDK; Unity downloads in
+      // parallel (CU-z8q7hc423w). Game calls and loading progress made before the SDK is ready wait inside h5-bridge.js.
+      // H5.engineGate() is the boot promise only for a portal that needs init first (Playgama); older h5-bridge.js
+      // has no engineGate and awaits the boot as before. On a raw neutral build window.H5 is absent and Unity just starts.
       var h5Boot = (window.H5 && window.H5.boot) ? window.H5.boot() : Promise.resolve();
-      h5Boot.then(function () {
+      var h5Gate = (window.H5 && window.H5.engineGate) ? window.H5.engineGate() : h5Boot;
+      h5Gate.then(function () {
         return createUnityInstance(document.querySelector("#unity-canvas"), h5Config, function (p) {
           document.getElementById("h5-loading-fill").style.width = (p * 100) + "%";
           if (window.H5 && window.H5.progress) window.H5.progress(p);

@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const { zipDirectory, listFiles } = require('./zip');
+const { buildCatalog } = require('./iap-catalog');
 
 const TOOL_ROOT = path.resolve(__dirname, '..');
 const ALL_PROFILES = fs.readdirSync(path.join(TOOL_ROOT, 'profiles')).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5));
@@ -190,6 +191,40 @@ function validateInput(inDir, extra) {
   return errors;
 }
 
+/**
+ * In-app products the game declares: h5-iap.json at the root of the build (Unity: Assets/StreamingAssets/h5-iap.json, which
+ * lands in <build>/StreamingAssets/).
+ * { "products": [ { "id": "remove_ads", "type": "permanent"|"non_consumable"|"consumable", "priceUsd": 0.99, "title": "...", "description": "..." } ] }
+ * `title` and `description` are optional here (needed only for the Playgama catalog file, see iap-catalog.js); `permanent` and
+ * `non_consumable` mean the same. Returns { found, file, products, errors }.
+ */
+function readIapManifest(inDir) {
+  const file = ['h5-iap.json', 'StreamingAssets/h5-iap.json'].find(f => fs.existsSync(path.join(inDir, f)));
+  if (!file) return { found: false, file: null, products: [], errors: [] };
+  return readIapFile(path.join(inDir, file), file);
+}
+
+/** Same as readIapManifest for one known file; `label` is the name used in messages. */
+function readIapFile(abs, label) {
+  const out = { found: true, file: label, products: [], errors: [] };
+  const file = label;
+  let doc;
+  try { doc = JSON.parse(fs.readFileSync(abs, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { out.errors.push(`${file} is not valid JSON: ${e.message}`); return out; }
+  const list = doc && Array.isArray(doc.products) ? doc.products : null;
+  if (!list) { out.errors.push(`${file}: expected { "products": [ { "id": "...", "type": "consumable"|"non_consumable", "priceUsd": 0.99, "title": "...", "description": "..." } ] }.`); return out; }
+  const seen = new Set();
+  list.forEach((p, i) => {
+    const id = p && typeof p.id === 'string' ? p.id.trim() : '';
+    if (!/^[A-Za-z0-9_.-]{1,64}$/.test(id)) { out.errors.push(`${file}: products[${i}].id must be 1-64 characters of letters, digits, _ . -`); return; }
+    if (seen.has(id)) { out.errors.push(`${file}: duplicate product id '${id}'.`); return; }
+    seen.add(id);
+    if (p.type !== undefined && !['consumable', 'permanent', 'non_consumable'].includes(p.type)) out.errors.push(`${file}: product '${id}' type must be 'consumable' or 'non_consumable' (the old name 'permanent' still works).`);
+    for (const k of ['title', 'description']) if (p[k] !== undefined && typeof p[k] !== 'string') out.errors.push(`${file}: product '${id}' ${k} must be text.`);
+    out.products.push({ id, type: p.type, priceUsd: p.priceUsd, title: p.title, description: p.description });
+  });
+  return out;
+}
+
 function packageOne(opts, platform) {
   const result = { platform, ok: false, errors: [], warnings: [] };
   const profilePath = path.join(TOOL_ROOT, 'profiles', platform + '.json');
@@ -231,10 +266,40 @@ function packageOne(opts, platform) {
     fs.writeFileSync(path.join(stage, jf.to), JSON.stringify(obj, null, '\t'));
   }
 
+  // In-app products (h5-iap.json). Only a profile with "iap": true (Playgama) sells; elsewhere the game hides its shop at runtime
+  // (IsIapSupported=false), so declared products are only a warning. A broken file blocks the iap platform, never the others.
+  const iapDecl = readIapManifest(inAbs);
+  let iapCatalog = null;
+  if (iapDecl.found && !profile.internal) {
+    if (profile.iap) {
+      if (iapDecl.errors.length) result.errors.push(...iapDecl.errors);
+      else if (iapDecl.products.length) {
+        const cfgFile = path.join(stage, 'playgama-bridge-config.json');
+        const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+        cfg.payments = iapDecl.products.map(p => ({ id: p.id }));
+        fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 4));
+        // Console catalog file (written next to the zip, below). A problem here never blocks the package: it is a warning.
+        // Not for the QA stage (stageOnly): nobody uploads from there.
+        if (!stageOnly) iapCatalog = buildCatalog(iapDecl);
+        if (iapCatalog) result.warnings.push(...iapCatalog.warnings);
+        if (iapCatalog && iapCatalog.errors.length) { result.warnings.push(`Playgama in-app catalog file not written: ${iapCatalog.errors.join(' ')}`); iapCatalog = null; }
+      }
+    } else if (iapDecl.products.length) {
+      result.warnings.push(`${iapDecl.file} declares ${iapDecl.products.length} in-app product(s) but ${profile.name || platform} has no in-app purchases: IsIapSupported is false there; the game must hide its shop and stay fully playable.`);
+    }
+  }
+  if (result.errors.length) return result;
+
   // Config slice: only the selected platform's values are baked in.
   const gameId = deriveGameId(config, platform, inAbs, opts.name);
   if (stageOnly) result.gameId = gameId;   // for the QA tool; report.json results keep their shape
-  const slice = { platform, general: Object.assign({}, config.general || {}, { engine, gameId }), [platform]: config[platform] || {} };
+  // Orientation (CU-z8q7hc3gp6): only 'landscape' is honoured. Order: config general.orientation > hi5-build.json orientation. Absent = no guard.
+  let orientation = config.general && config.general.orientation;
+  if (orientation == null) { try { const bi = readBuildInfo(inAbs); orientation = bi && bi.orientation; } catch (e) { /* reported by validateInput */ } }
+  const orient = String(orientation || '').toLowerCase() === 'landscape' ? { orientation: 'landscape' } : {};
+  const general = Object.assign({}, config.general || {}, { engine, gameId });
+  delete general.orientation;
+  const slice = { platform, general: Object.assign(general, orient), [platform]: config[platform] || {} };
   const configScript = `<script>window.__H5_CONFIG__ = ${JSON.stringify(slice)};</script>`;
   const scriptTags = [];
   for (const u of profile.headScriptUrls || []) scriptTags.push(`<script src="${u}"></script>`);
@@ -270,6 +335,11 @@ function packageOne(opts, platform) {
   result.zip = zipPath;
   result.files = count;
   result.sizeBytes = fs.statSync(zipPath).size;
+  if (iapCatalog) {
+    const catPath = path.join(opts.out, zipName.replace(/\.zip$/, '') + '_iap-catalog.json');
+    fs.writeFileSync(catPath, JSON.stringify(iapCatalog.catalog, null, 2) + '\n');
+    result.iapCatalog = catPath;
+  }
   return result;
 }
 
@@ -301,4 +371,4 @@ function stage(opts, platform) {
   return r;
 }
 
-module.exports = { run, stage, validateInput, detectEngine, deriveGameId, PLATFORMS, ALL_PROFILES };
+module.exports = { run, stage, validateInput, readIapManifest, readIapFile, detectEngine, deriveGameId, PLATFORMS, ALL_PROFILES };

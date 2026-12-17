@@ -22,6 +22,10 @@ namespace H5PlatformSDK.Bridges
         public virtual bool IsBannerSupported => false;
         public virtual bool IsAdvancedBannersSupported => false;
         public virtual bool IsAdBlockDetected => false;
+        public virtual bool IsIapSupported => false;
+        public virtual bool IsAnalyticsSupported => false;
+        /// <summary>Editor / Null bridge: Desktop unless H5SdkConfig.editorSimulatedDeviceType says otherwise.</summary>
+        public virtual H5DeviceType DeviceType => Config != null ? Config.editorSimulatedDeviceType : H5DeviceType.Desktop;
 
         private Action _onReady;
         private readonly Dictionary<string, string> _simulatedStorage = new Dictionary<string, string>();
@@ -166,9 +170,23 @@ namespace H5PlatformSDK.Bridges
             onComplete?.Invoke("en");
         }
 
+        // IAP and analytics: unsupported unless a bridge overrides them. Callbacks run at once (never left hanging).
+        public virtual void GetCatalog(Action<IReadOnlyList<H5Product>> onComplete) => onComplete?.Invoke(new List<H5Product>());
+        public virtual void GetPurchases(Action<IReadOnlyList<H5Purchase>> onComplete) => onComplete?.Invoke(new List<H5Purchase>());
+        public virtual void Purchase(string productId, Action<H5PurchaseResult> onComplete)
+        {
+            H5SdkLog.Info($"{Platform}: Purchase({productId}) not supported.");
+            onComplete?.Invoke(new H5PurchaseResult { Status = H5PurchaseStatus.Unsupported, Id = productId });
+        }
+        public virtual void ConsumePurchase(string productId, Action<bool> onComplete) => onComplete?.Invoke(false);
+        public virtual void TrackEvent(string name, IDictionary<string, object> parameters)
+        {
+            H5SdkLog.Info($"{Platform}: TrackEvent({name}) ignored (analytics not supported).");
+        }
+
         public virtual string DebugStatusString()
         {
-            return $"{Platform} | IsReady={IsReady} | BannerSupported={IsBannerSupported}";
+            return $"{Platform} | IsReady={IsReady} | BannerSupported={IsBannerSupported} | Iap={IsIapSupported} | Analytics={IsAnalyticsSupported} | Device={DeviceType}";
         }
     }
 }
