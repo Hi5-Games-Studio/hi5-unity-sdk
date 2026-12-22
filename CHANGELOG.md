@@ -2,6 +2,24 @@
 
 Changes that matter when you integrate the SDK and prepare your build.
 
+## 2.2.3-rc.1 (22/12, release candidate)
+
+**Install by tag only: `https://github.com/Hi5-Games-Studio/hi5-unity-sdk.git#v2.2.3-rc.1`.** It also contains 2.2.1 and 2.2.2. Rebuild your game.
+
+- **Shorter in-game loading (new, opt-in).** In `Assets/Resources/H5SdkConfig.asset`, fill *Preload Addressables* with the keys, GUIDs or labels your first screen needs. Their bundles are then downloaded while the engine is still starting. Leave it empty and nothing changes. Guide: `Documentation~/Optimization.md`.
+- **Smaller loading icon.** The icon on the loading screen is now written at 256 px at most and compressed (for example 706 KB to 36 KB). Nothing to set up.
+
+## 2.2.2 (19/12)
+
+A change in the packaging report only; nothing for you to do. Included in 2.2.3-rc.1.
+
+## 2.2.1 (18/12)
+
+Included in 2.2.3-rc.1. Small, additive; nothing to change in your game.
+
+- **QA tool shop uses your products.** With in-app purchases switched on in the QA tool, the test shop now sells the products from your `h5-iap.json` (title, price, consumable or not) instead of two built-in sample products. If the file is missing the sample products stay; if it is broken you get a warning.
+- **Warning for a `.zip` inside a web build.** `h5-packager validate` warns when an HTML5 build folder contains an old `.zip`, because it would be copied into every package and double its size.
+
 ## 2.2.0 (17/12)
 
 **Install: `https://github.com/Hi5-Games-Studio/hi5-unity-sdk.git#v2.2.0`** (or no tag: this is now the latest stable release). It replaces 2.2.0-rc.1, rc.2 and rc.3 (those tags stay as published; if you installed one, change the tag in your manifest, or remove `com.hi5games.h5platformsdk` from `Packages/packages-lock.json` and add the package again). Games built with 2.1.x keep working; re-package them to get the runtime fixes.

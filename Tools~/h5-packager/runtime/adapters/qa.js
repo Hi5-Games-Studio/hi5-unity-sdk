@@ -202,13 +202,17 @@
 
 
   // ---- fake IAP ---------------------------------------------------------------------------------
-  // Products: settings.products ([{id,title,description,consumable,priceText,priceValue,priceCurrency}]), else one permanent and one consumable. Unconsumed purchases are kept in localStorage
+  // Products: settings.products ([{id,title,description,consumable,priceText,priceValue,priceCurrency}]), else the game's h5-iap.json (packager puts it in __H5_CONFIG__.qa.products), else one permanent and one consumable. Unconsumed purchases are kept in localStorage
   // (`h5qa:<gameId>:__iap`) so a reload shows what getPurchases must return. Buying an unconsumed product fails (like a real store).
   var PRODUCTS = [
     { id: 'remove_ads', title: 'Remove ads', description: 'Permanent', consumable: false, priceText: '$1.99', priceValue: 1.99, priceCurrency: 'USD' },
     { id: 'coins_100', title: '100 coins', description: 'Consumable', consumable: true, priceText: '$0.99', priceValue: 0.99, priceCurrency: 'USD' }
   ];
-  function products() { var p = settings().products; return p && p.length ? p : PRODUCTS; }
+  function products() {
+    var p = settings().products; if (p && p.length) return p;
+    var c = window.__H5_CONFIG__ && window.__H5_CONFIG__.qa && window.__H5_CONFIG__.qa.products; // from the game's h5-iap.json (packager)
+    return c && c.length ? c : PRODUCTS;
+  }
   function iapKey() { return 'h5qa:' + window.H5.gameId() + ':__iap'; }
   function owned() { try { return JSON.parse(localStorage.getItem(iapKey()) || '[]'); } catch (e) { return []; } }
   function setOwned(l) { localStorage.setItem(iapKey(), JSON.stringify(l)); }

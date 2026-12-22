@@ -44,8 +44,11 @@ namespace H5PlatformSDK.Editor.Window
             return true;
         }
 
+        // The template shows the icon at 128 CSS px; twice that stays sharp on 2x screens.
+        private const int LoadingIconSize = 256;
+
         /// <summary>
-        /// Writes the Project Settings default icon to TemplateData/h5-icon.png so the loading screen can show it.
+        /// Writes the Project Settings default icon to TemplateData/h5-icon.png (shrunk and compressed) so the loading screen can show it.
         /// No default icon set -> no file -> the template shows only the loading bar.
         /// </summary>
         private static void ExportDefaultIcon(string buildFolder)
@@ -64,9 +67,19 @@ namespace H5PlatformSDK.Editor.Window
                 copy.Apply();
                 RenderTexture.active = prev;
                 RenderTexture.ReleaseTemporary(rt);
+                var pixels = copy.GetPixels32(); // bottom row first
+                var rgba = new byte[pixels.Length * 4];
+                for (var i = 0; i < pixels.Length; i++)
+                {
+                    var p = pixels[(icon.height - 1 - i / icon.width) * icon.width + i % icon.width];
+                    rgba[i * 4] = p.r;
+                    rgba[i * 4 + 1] = p.g;
+                    rgba[i * 4 + 2] = p.b;
+                    rgba[i * 4 + 3] = p.a;
+                }
                 var dir = Path.Combine(buildFolder, "TemplateData");
                 Directory.CreateDirectory(dir);
-                File.WriteAllBytes(Path.Combine(dir, "h5-icon.png"), copy.EncodeToPNG());
+                File.WriteAllBytes(Path.Combine(dir, "h5-icon.png"), H5IconPng.Encode(rgba, icon.width, icon.height, LoadingIconSize));
                 UnityEngine.Object.DestroyImmediate(copy);
             }
             catch (Exception e) { Debug.LogWarning("[H5PlatformSDK] Default icon export skipped: " + e.Message); }
@@ -145,6 +158,7 @@ namespace H5PlatformSDK.Editor.Window
             if (summary.result == BuildResult.Succeeded)
             {
                 ExportDefaultIcon(fullFolder);
+                H5Preload.Inject(fullFolder);
                 EditorPrefs.SetString(LastBuildKey, fullFolder);
                 Debug.Log($"[H5PlatformSDK] Neutral build succeeded: {summary.totalSize} bytes -> {folder}");
             }

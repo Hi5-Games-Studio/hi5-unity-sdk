@@ -147,6 +147,9 @@ function validateWeb(inDir, html, engine, errors, warnings) {
   }
   const files = walkFiles(inDir, '', []);
   if (files.length > 5000) warnings.push(`${files.length} files - some portals limit the number of files in a zip; merge small assets.`);
+  for (const z of files.filter(n => /\.zip$/i.test(n))) {
+    warnings.push(`'${z}' (${(fs.statSync(path.join(inDir, z)).size / 1048576).toFixed(1)} MB) is inside the build and would be copied into every package - remove old zips from the build folder.`);
+  }
   let sdkFound = false;
   for (const f of files.filter(n => /\.(m?js|html)$/i.test(n))) {
     const full = path.join(inDir, f);
@@ -225,6 +228,20 @@ function readIapFile(abs, label) {
   return out;
 }
 
+/** Version of the Playgama Bridge bundled in a package: reads `version(){return"x.y.z"}` of the bridge file. null when not found. */
+function readBridgeVersion(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return null; }
+  const m = text.match(/\bversion\(\)\s*\{\s*return\s*["'](\d+\.\d+\.\d+[^"']*)["']/);
+  return m ? m[1] : null;
+}
+/** true when a >= b for 'x.y.z' (pre-release suffix ignored). */
+function versionAtLeast(a, b) {
+  const pa = String(a).split(/[.-]/).slice(0, 3).map(Number), pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== pb[i]) return (pa[i] || 0) > pb[i]; }
+  return true;
+}
+
 function packageOne(opts, platform) {
   const result = { platform, ok: false, errors: [], warnings: [] };
   const profilePath = path.join(TOOL_ROOT, 'profiles', platform + '.json');
@@ -300,6 +317,13 @@ function packageOne(opts, platform) {
   const general = Object.assign({}, config.general || {}, { engine, gameId });
   delete general.orientation;
   const slice = { platform, general: Object.assign(general, orient), [platform]: config[platform] || {} };
+  // QA tool fake store: sell the game's own h5-iap.json products instead of the two built-in ones (a broken file keeps the defaults).
+  if (profile.internal && iapDecl.found && !iapDecl.errors.length && iapDecl.products.length) {
+    slice[platform] = Object.assign({}, slice[platform], { products: iapDecl.products.map(p => {
+      const price = typeof p.priceUsd === 'number' ? p.priceUsd : 0.99;
+      return { id: p.id, title: p.title || p.id, description: p.description || '', consumable: p.type === 'consumable', priceText: '$' + price.toFixed(2), priceValue: price, priceCurrency: 'USD' };
+    }) });
+  } else if (profile.internal && iapDecl.found && iapDecl.errors.length) result.warnings.push(...iapDecl.errors.map(e => e + ' QA fake store keeps its default products.'));
   const configScript = `<script>window.__H5_CONFIG__ = ${JSON.stringify(slice)};</script>`;
   const scriptTags = [];
   for (const u of profile.headScriptUrls || []) scriptTags.push(`<script src="${u}"></script>`);
@@ -310,7 +334,7 @@ function packageOne(opts, platform) {
   const indexPath = path.join(stage, 'index.html');
   let html = fs.readFileSync(indexPath, 'utf8');
   html = html.replace('<!-- H5:HEAD -->', () => headBlock);
-  if (profile.bodyEndFile) html = html.replace('<!-- H5:BODY_END -->', () => readTool(profile.bodyEndFile));
+  if (profile.bodyEndFile && (!profile.bodyEndEngines || profile.bodyEndEngines.includes(engine))) html = html.replace('<!-- H5:BODY_END -->', () => readTool(profile.bodyEndFile));
   if (profile.headFirstFile) {
     const before = html;
     html = html.replace(/<head[^>]*>/i, (m) => m + '\n' + readTool(profile.headFirstFile));
@@ -322,6 +346,13 @@ function packageOne(opts, platform) {
   for (const f of profile.requiredOutput || []) if (!fs.existsSync(path.join(stage, f))) result.errors.push(`Required file missing in output: ${f}`);
   for (const bad of profile.forbiddenInHtml || []) {
     if (html.includes(bad)) result.errors.push(`index.html contains forbidden marker '${bad}' for ${platform} package.`);
+  }
+  // Bridge version (CU-z8q7hc71wj): Playgama's "SDK detected" check needs Bridge >= 2.2.0. Additive field results[].playgamaBridge.
+  if (profile.bridge) {
+    const version = readBridgeVersion(path.join(stage, profile.bridge.file));
+    const sdkDetected = !!version && versionAtLeast(version, profile.bridge.minVersion);
+    result.playgamaBridge = { version, minVersion: profile.bridge.minVersion, sdkDetected };
+    if (!sdkDetected) result.warnings.push(version ? `Playgama Bridge ${version} is older than ${profile.bridge.minVersion}: Playgama will not show 'SDK detected'.` : `Could not read the Playgama Bridge version from ${profile.bridge.file}: Playgama may not show 'SDK detected'.`);
   }
   if (profile.compat && portalRules.checks[profile.compat]) result.errors.push(...portalRules.checks[profile.compat](stage, html));
   if (result.errors.length) return result;
@@ -371,4 +402,4 @@ function stage(opts, platform) {
   return r;
 }
 
-module.exports = { run, stage, validateInput, readIapManifest, readIapFile, detectEngine, deriveGameId, PLATFORMS, ALL_PROFILES };
+module.exports = { run, stage, validateInput, readIapManifest, readIapFile, detectEngine, deriveGameId, readBridgeVersion, versionAtLeast, PLATFORMS, ALL_PROFILES };

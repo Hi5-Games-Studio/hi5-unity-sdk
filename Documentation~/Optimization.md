@@ -26,6 +26,14 @@ The QA tool (step *Build startup*) measures the **initial load**: every file the
 4. **Test (QA)** to check the integration and the screen sizes.
 5. **Release build**: pick the options (`Managed stripping: Medium` is safe; `High` is smaller but can break reflection-based code, so test before using it), then *Build for Release*. Use *Test last build* once more before you send it.
 
+## Preload the first screen (Addressables)
+If your game loads its first screen through Addressables, the download normally starts only after the engine is running. To start it earlier, open `Assets/Resources/H5SdkConfig.asset` and add to **Preload Addressables** the keys, GUIDs or labels of what the first screen needs (the first scene, its HUD). Then build.
+
+- The build log says `Preload: N files, X MB`; a key that is not in the catalog is reported as a warning.
+- The preload starts when the engine files have finished downloading, so it does not slow them down. It helps as much as the engine takes to start; what is left still downloads in the game, so keep the first screen's bundles small.
+- List only the first screen. Everything listed stays in memory and competes for bandwidth.
+- Check it in the browser's Network panel: each listed bundle should be downloaded once, right after the `.wasm` and `.data` files.
+
 ## Safety
 - Only the **WebGL platform override** of each texture/audio importer is changed. Other platforms keep their settings.
   (Exception: *Force to Mono* is a clip-wide importer flag.)

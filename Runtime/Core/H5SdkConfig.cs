@@ -39,6 +39,11 @@ namespace H5PlatformSDK
         [Tooltip("Game ID from the Y8 developer dashboard (ads). Required to package for Y8.")]
         public string y8GameId = "";
 
+        [Header("Loading")]
+        [Tooltip("Addressables keys, GUIDs or labels needed by the first screen. The neutral build lists their bundles in " +
+                 "index.html, so the browser downloads them while the engine starts. Empty = off.")]
+        public string[] preloadAddressables = new string[0];
+
         [Header("Ads (all platforms)")]
         [Tooltip("Minimum seconds between two interstitials; calls inside the window are skipped (the game continues). 0 = off. " +
                  "Applied by the runtime for every portal.")]
